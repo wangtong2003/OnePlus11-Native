@@ -282,7 +282,7 @@ def main():
         "        magic, cpu, subtype = struct.unpack_from('<III', data, at)\n"
         "        if magic == 0xfeedfacf and cpu == 0x100000c and (subtype & 0xffffff) != 0:\n"
         "            buf = bytearray(data)\n"
-        "            struct.pack_into('<I', buf, at + 12, subtype & 0xff000000)\n"
+        "            struct.pack_into('<I', buf, at + 8, 0)\n"
         "            data = bytes(buf)\n"
         "    return _np_macho(data, at)\n"
     )
