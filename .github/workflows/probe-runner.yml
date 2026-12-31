@@ -5,19 +5,22 @@ on:
 permissions:
   contents: read
 jobs:
-  probe-intel-tools:
+  probe-brew-min:
     runs-on: macos-26-intel
-    timeout-minutes: 5
+    timeout-minutes: 20
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+      HOMEBREW_NO_ENV_HINTS: 1
     steps:
-      - name: List preinstalled tools and LLVM/Xcode binaries
-        timeout-minutes: 2
+      - name: Test brew minimal set timing
+        timeout-minutes: 8
         run: |
-          echo "=== /usr/local/opt ==="
-          ls /usr/local/opt
-          echo "=== llvm@20 bin lld/nm/objcopy/lib/rc ==="
-          ls $(brew --prefix llvm@20)/bin | grep -E "lib|rc|nm|objcopy|lld|clang$"
-          echo "=== Xcode 26.6 toolchain usr/bin lld/clang/llvm ==="
-          ls /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ | grep -E "lld|clang|llvm"
-          echo "=== which tools ==="
-          for t in ninja cmake rustup cargo zstd pkg-config pkgconf mformat dtc python3 pip3; do echo "$t -> $(command -v $t || echo MISSING)"; done
-          ls -d $HOME/.cargo/bin/* 2>/dev/null || true
+          time brew install --verbose dtc bison unifdef mtools blacktop/tap/ipsw 2>&1 | tail -n 120
+      - name: Test rustup install timing
+        timeout-minutes: 5
+        run: |
+          export PATH="$HOME/.cargo/bin:$(brew --prefix rustup)/bin:$PATH"
+          export RUSTUP_HOME="$HOME/.rustup"
+          which rustup
+          time rustup toolchain install stable --profile minimal --component rust-src
