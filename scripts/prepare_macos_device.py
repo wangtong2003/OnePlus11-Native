@@ -139,8 +139,8 @@ def main():
                      .replace('geni_i2c_', 'stouch_i2c_'))
     (tp_dir / 'TouchProbe.cpp').write_text(tp_text, encoding='utf-8')
 
-    # Generate weak stubs ONLY for touch symbols referenced by sheng's other sources that do not
-    # appear anywhere in salami's TouchProbe.cpp (guarantees no duplicate symbols with real defs).
+    # Generate fallback definitions ONLY for touch symbols referenced by sheng's other sources that
+    # do not appear anywhere in salami's TouchProbe.cpp (no duplicate symbols with real defs).
     import re as _re
     refs = set()
     for f in dst_pkg.rglob('*'):
@@ -149,8 +149,13 @@ def main():
             for m in _re.finditer(r'\b(native_touch_\w+|sheng_touch_\w+)\b', txt):
                 refs.add(m.group(1))
     missing = sorted(s for s in refs if s not in tp_text)
-    stub_lines = ['/* Weak fallback stubs for Novatek/Sheng-only touch symbols not exported by S3908 TouchProbe. */']
+    # HidInputProbe.cpp supplies these two as real strong BSS definitions on macOS.
+    provided_elsewhere = {'native_touch_report_count', 'native_touch_report_ring'}
+    stub_lines = ['/* Strong fallback definitions for Novatek/Sheng-only touch symbols not exported by S3908 TouchProbe.',
+                  '   XnuPrelink rejects chained-fixup imports from unresolved weak definitions on static arm64e links. */']
     for sym in missing:
+        if sym in provided_elsewhere:
+            continue
         # Check whether other sources call it like a function or read it as a variable (default variable).
         is_func = False
         for f in dst_pkg.rglob('*'):
@@ -159,15 +164,16 @@ def main():
                     is_func = True
                     break
         if is_func:
-            stub_lines.append(f'__attribute__((weak)) long {sym}(void) {{ return 0; }}')
+            stub_lines.append(f'long {sym}(void) {{ return 0; }}')
         else:
-            stub_lines.append(f'__attribute__((weak, aligned(16))) unsigned long long {sym}[64] = {{0}};')
+            stub_lines.append(f'__attribute__((aligned(16))) unsigned long long {sym}[64] = {{0}};')
     # Strong-undefined references from stock sheng kits that have no provider on OnePlus 11 yet.
-    # Weak definitions satisfy the static arm64e kernel link (an unresolved weak_import otherwise
-    # leaks a chained-fixup import rejected by XnuPrelink) and yield to any real driver that links.
+    # These MUST be strong definitions: XnuPrelink rejects chained-fixup imports that the linker
+    # leaves behind for weak, never-resolved symbols on the static arm64e kernel link.
     stub_lines.append('/* OnePlus 11 (salami) board fallbacks for stock sheng kit references. */')
-    stub_lines.append('__attribute__((weak, aligned(16))) unsigned int aston_display_window[6] = {0};')
-    stub_lines.append('__attribute__((weak)) void sheng_camera_probe(void) {}')
+    stub_lines.append('__attribute__((aligned(16))) unsigned int aston_display_window[6] = {0};')
+    stub_lines.append('void sheng_camera_probe(void) {}')
+    stub_lines.append('void boot_progress_poll(void) {}')
     (tp_dir / 'salami_touch_stubs.c').write_text('\n'.join(stub_lines) + '\n', encoding='utf-8')
     print(f'salami_touch private folder ready; weak stubs added for {len(missing)} symbols: {missing}')
 
