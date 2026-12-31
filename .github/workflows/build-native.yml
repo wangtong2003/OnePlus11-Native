@@ -22,7 +22,7 @@ on:
       macos_runner:
         description: 'Runner label for macOS build job'
         type: string
-        default: 'macos-26-intel'
+        default: 'macos-26'
       ios_runner:
         description: 'Runner label for iOS fallback job'
         type: string
@@ -179,11 +179,56 @@ jobs:
       - name: Build iOS UEFI firmware
         run: |
           set -euo pipefail
+          mkdir -p fw-ios-device/configs
+          echo '# minimal firmware-only defconfig' > fw-ios-device/configs/fw_defconfig
+          python3 - <<'PY'
+          import json, tomllib, pathlib
+          b = tomllib.loads(pathlib.Path('UniXNU-salami/board.toml').read_text())
+          out = {
+              'schema_version': 2,
+              'board': {'name': 'salami-fw', 'soc': 'SM8550', 'kit': 'sheng',
+                        'os_profile': 'ipados-27.0.1-24A446'},
+              'kernel': {'defconfig': 'fw_defconfig', 'config_fragments': []},
+              'firmware': b['firmware'],
+              'payload': {'volume': 'SALAMIESP', 'size_mib': b['payload']['size_mib'],
+                          'loader': 'firmware', 'title': 'iOS'},
+              'bootimg': b.get('bootimg', {'template': False}),
+          }
+          def fmt(v):
+              if isinstance(v, bool): return 'true' if v else 'false'
+              if isinstance(v, (int, str)): return json.dumps(v)
+              if isinstance(v, list): return '[' + ', '.join(json.dumps(x) for x in v) + ']'
+              raise ValueError(v)
+          lines = []
+          def walk(d, p):
+              for k, v in d.items():
+                  if not isinstance(v, dict): lines.append(f'{k} = {fmt(v)}')
+              lines.append('')
+              for k, v in d.items():
+                  if isinstance(v, dict):
+                      lines.append(f'[{p+"."+k if p else k}]')
+                      walk(v, p+'.'+k if p else k)
+          # write header tables properly
+          def emit(d, prefix=''):
+              if prefix:
+                  lines.append(f'[{prefix}]')
+              for k, v in d.items():
+                  if not isinstance(v, dict): lines.append(f'{k} = {fmt(v)}')
+              lines.append('')
+              for k, v in d.items():
+                  if isinstance(v, dict):
+                      emit(v, f'{prefix}.{k}' if prefix else k)
+          emit(out)
+          pathlib.Path('fw-ios-device/board.toml').write_text('\n'.join(lines))
+          tomllib.loads(pathlib.Path('fw-ios-device/board.toml').read_text())
+          PY
           cd uni-fw
-          python3 unixnu defconfig salami_ipados27_defconfig -D ../UniXNU-salami --os 27
-          python3 unixnu fetch -D ../UniXNU-salami --os 27
           export UNIXNU_ROOT="$(pwd)"
-          python3 unixnu build firmware -D ../UniXNU-salami --os 27 --uefi ../Mu-Silicium
+          python3 unixnu fetch -D ../fw-ios-device
+          python3 unixnu build firmware -D ../fw-ios-device --uefi ../Mu-Silicium || {
+            for d in $(find . ../Mu-Silicium -type d -path '*BaseTools/Source/C' 2>/dev/null); do make -C "$d" -j1 || true; done
+            python3 unixnu build firmware -D ../fw-ios-device --uefi ../Mu-Silicium
+          }
 
       - name: Build iOS kernel and payload (00f47f6)
         working-directory: UniXNU
@@ -231,7 +276,7 @@ jobs:
             --object "Payload=$PAYLOAD")
           cp "$WORK/userdata/userdata-root.img" pkg-ios/ios-root.img
           cp "$WORK/userdata/userdata-root.json" pkg-ios/ios-root.json
-          (cd uni-fw && export UNIXNU_ROOT="$(pwd)" && python3 unixnu bootimg -D ../UniXNU-salami --os 27 \
+          (cd uni-fw && export UNIXNU_ROOT="$(pwd)" && python3 unixnu bootimg -D ../fw-ios-device \
             --uefi ../Mu-Silicium --dtb ../UniXNU-salami/out/salami/firmware.dtb --ramdisk none \
             -o "$GITHUB_WORKSPACE/pkg-ios/ios-boot.img")
           (cd pkg-ios && shasum -a 256 ios-boot.img ios-root.img > SHA256SUMS.txt)
@@ -258,7 +303,7 @@ jobs:
           retention-days: 3
           path: |
             UniXNU/out/salami/ios-27.0.1-24A446/salami_ios27/logs/*.log
-            uni-fw/out/salami/ipados-27.0.1-24A446/salami_ipados27/logs/*.log
+            uni-fw/out/salami-fw/ipados-27.0.1-24A446/fw/logs/*.log
 
   # =========================================================================
   # 2. Target: native macOS 27.3 (UniXNU 114d5fa7 + NativeMetal + salami glue)
