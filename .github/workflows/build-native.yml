@@ -19,6 +19,14 @@ on:
         description: 'GitHub Release tag to receive artifacts'
         type: string
         default: 'native-images'
+      macos_runner:
+        description: 'Runner label for macOS build job'
+        type: string
+        default: 'macos-26-intel'
+      ios_runner:
+        description: 'Runner label for iOS fallback job'
+        type: string
+        default: 'macos-26'
 
 permissions:
   contents: write
@@ -38,7 +46,7 @@ jobs:
   # =========================================================================
   ios:
     if: inputs.target != 'macos'
-    runs-on: macos-26
+    runs-on: ${{ inputs.ios_runner }}
     timeout-minutes: 360
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
@@ -265,7 +273,7 @@ jobs:
   # =========================================================================
   macos:
     if: inputs.target != 'ios'
-    runs-on: macos-26
+    runs-on: ${{ inputs.macos_runner }}
     timeout-minutes: 360
     env:
       PIN_UNI: 114d5fa7cfd0a8108a5c40e95dea0fd6c6aa1197
@@ -333,7 +341,7 @@ jobs:
             LATEST=$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)
             echo "DEVELOPER_DIR=${LATEST:-/Applications/Xcode.app}/Contents/Developer" >> "$GITHUB_ENV"
           fi
-          export DEVELOPER_DIR=$(grep DEVELOPER_DIR "$GITHUB_ENV" | cut -d= -f2-)
+          export DEVELOPER_DIR=$(grep DEVELOPER_DIR "$GITHUB_ENV" | head -n 1 | cut -d= -f2-)
           xcodebuild -version
           for attempt in 1 2 3; do
             brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup unifdef zstd openssl@3 glslang blacktop/tap/ipsw && break
@@ -363,6 +371,11 @@ jobs:
           fi
           rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src || true
           rustup toolchain install 1.98.0 --profile minimal --component rust-src || true
+          rustup target add --toolchain "$RUST_CHANNEL" aarch64-apple-darwin || true
+          rustup target add --toolchain 1.98.0 aarch64-apple-darwin || true
+          rustup default "$RUST_CHANNEL" || true
+          echo "CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=clang" >> "$GITHUB_ENV"
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
           for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool mformat mcopy mtype ipsw unifdef zstd; do
             command -v "$t" >/dev/null || { echo "missing tool: $t"; exit 1; }
           done
