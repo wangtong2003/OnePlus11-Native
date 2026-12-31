@@ -173,6 +173,13 @@ def main():
     gop = replace_once(gop, old_list, new_list, 'input touch stems')
     gop_path.write_text(gop, encoding='utf-8')
 
+    # Use sheng's board patch series (salami's device:patches/xnu-12377 contains iOS-only patches
+    # such as sheng-wifi-association-event.patch that conflict with macOS kernel patches).
+    if (out / 'patches').exists():
+        shutil.rmtree(out / 'patches')
+    if (sheng / 'patches').is_dir():
+        shutil.copytree(sheng / 'patches', out / 'patches')
+
     # Use sheng's SoC source pin (matching xnu-12377 + macOS 26C5035r patches), and clear stale lock so
     # unixnu fetch resolves pins from the macOS profile rather than salami's iOS lock.
     if (sheng / 'feeds.toml').is_file():

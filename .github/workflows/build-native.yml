@@ -207,6 +207,7 @@ jobs:
         working-directory: UniXNU
         env:
           UNIXNU_UNIQUE_CHIP_ID: "3c9a72e5"
+          UNIXNU_ROOT: ${{ github.workspace }}/UniXNU
           UNIXNU_UEFI: ${{ github.workspace }}/Mu-Silicium
           ASTON_WIFI: "1"
           UNIXNU_APPSYNC_LEARN: "1"
