@@ -315,7 +315,19 @@ if not reference.exists():
 """
     if old_ref not in sp:
         raise SystemExit('Could not locate reference-candidate block in build-sheng-platform-power.py')
-    sp_path.write_text(sp.replace(old_ref, new_ref, 1), encoding='utf-8')
+    sp = sp.replace(old_ref, new_ref, 1)
+    sp = sp.replace('bits >> 28 == 0', 'bits >> 28 in (0, 11)')
+    entries_line = "entries = [relocations.get(vtable + 16 + i * 8) for i in range(340)]"
+    req_line = "require(all(entries) and vtable + 16 + 340 * 8 not in relocations, 'Exact 340-entry provider table')\n"
+    ref_start = sp.index("reference = ROOT / 'build/xnu-prelink/native-owner-ufs-rootauth3-candidate.macho'")
+    ref_end_marker = '        raise SystemExit(0)\n'
+    ref_end = sp.index(ref_end_marker, ref_start) + len(ref_end_marker)
+    ref_block = sp[ref_start:ref_end]
+    old_chunk = entries_line + "\n" + req_line + ref_block
+    if old_chunk not in sp:
+        raise SystemExit('Could not locate entries/reference block in build-sheng-platform-power.py')
+    sp = sp.replace(old_chunk, ref_block + entries_line + "\n", 1)
+    sp_path.write_text(sp, encoding='utf-8')
 
     # 4. Patch sheng's build-gop-legacy-display-27.py to link salami's touch objects instead of Novatek ones.
     gop_path = dst_scr / 'build-gop-legacy-display-27.py'
