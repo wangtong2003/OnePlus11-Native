@@ -570,7 +570,8 @@ jobs:
           mkdir -p pkg-macos
           WORK="UniXNU/out/salami/macos-27.3-26C5035r/salami_macos"
           PAYLOAD="$(pwd)/$WORK/payload/payload.img"
-          python3 orch/scripts/append_variants.py "$PAYLOAD" --timeout 12 --default xnu \
+          python3 orch/scripts/append_variants.py "$PAYLOAD" --timeout 12 --default v-perf \
+            --variant 'v-perf|macOS 27.3 (performance, cooler advised)|cpufreq-boost=1 cpufreq-boost-max-c=105 gpu-dcvs-span=1 gpu-dcvs-hid-boost=1' \
             --variant 'v-dpu|macOS 27.3 (DPU direct scanout)|dpu-scanout=2 dpu-ubwc=2 dpu-vblank=1 offline-legacy-unit-scale=2' \
             --variant 'v-ntouch|macOS 27.3 (touch off)|!sheng-touch !sheng-touch-chip !sheng-touch-hid touch=0' \
             --variant 'v-vc|macOS 27.3 (console log on screen)|vc-text=1 log=1' \
