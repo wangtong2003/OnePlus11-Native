@@ -307,6 +307,9 @@ def main():
         'dp=0', 'audio=0', 'wifi=5', 'ethernet=1', 'usb=1',
         'vsync=60', 'vsync-fixed=1', 'offline-legacy-unit-scale=3',
         'apfs-boot-shim=1',
+        # Native UFS root + owner Data on bare metal: AMFI waits for the PMGR stand-in unless pmgr=2
+        # is passed exactly once (unixnu.payload.check_native_root refuses a payload without it).
+        'pmgr=2',
     ]:
         setval(kv)
     # deduplicate preserving last occurrence
