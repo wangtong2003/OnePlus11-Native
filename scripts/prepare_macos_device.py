@@ -226,7 +226,8 @@ def main():
     runtime.update(ov['payload']['runtime'])
     # Do not install sheng's 8-speaker CS35L43 audio HAL, wallpapers or Touch ID tools on OnePlus 11.
     for k in ('audio_tool', 'audio_target', 'fingerprint', 'firmware_tools',
-              'wallpapers', 'wallpaper_tool', 'wifi_launchd_cache', 'bluetooth_tool'):
+              'wallpapers', 'wallpaper_tool', 'wifi_launchd_cache', 'bluetooth_tool',
+              'appsync', 'apple_auth_compat', 'launchd_job_environment'):
         runtime.pop(k, None)
     runtime.update({
         'data_gib': args.data_gib,
@@ -310,6 +311,9 @@ def main():
     parsed = tomllib.loads((out / 'board.toml').read_text(encoding='utf-8'))
     assert parsed['board']['os_profile'] == 'macos-27.3-26C5035r'
     assert parsed['payload']['runtime']['data_gib'] == args.data_gib
+    for bad in ('appsync', 'apple_auth_compat', 'wallpapers', 'launchd_job_environment', 'audio_tool'):
+        assert bad not in parsed['payload']['runtime'], f'forbidden iPadOS runtime key still present: {bad}'
+    assert 'skip_setup_tool' not in parsed['payload'], 'skip_setup_tool must not be set for macOS'
     print('Prepared macOS device directory at', out)
     print(f'[userdata] LBA {first_lba}..{last_lba} (4K blocks) capacity = {(last_lba - first_lba + 1) * lba_bytes / 2**30:.2f} GiB')
 
