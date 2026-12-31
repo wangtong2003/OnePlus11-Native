@@ -90,6 +90,20 @@ jobs:
           git -C Mu-Silicium submodule update --init --depth 1 --jobs 4 -- \
             Binaries Common/Mu Common/Mu_OEM_Sample Mu_Basecore Silicium-ACPI \
             Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl
+          # Mu-Silicium 147965d's BootShim.S writes FD_SIZE alone into the ARM64 header image_size;
+          # UniXNU's bootimg verifier (and uefi-sheng's BootShim) require the complete shim + payload span.
+          python3 - <<'PY'
+          import pathlib, re
+          p = pathlib.Path('Mu-Silicium/BootShim/BootShim.S')
+          s = p.read_text()
+          if 'FD_SIZE + (_Payload - _Head)' not in s:
+              s2, n = re.subn(r'^([ \t]*\.quad[ \t]+FD_SIZE)[ \t]*/\*[ \t]*Image Size[ \t]*\*/',
+                              r'\1 + (_Payload - _Head) /* Image Size: complete shim + payload */', s, count=1, flags=re.M)
+              if n != 1:
+                  raise SystemExit('BootShim.S: unexpected FD_SIZE image header layout')
+              p.write_text(s2)
+          print('BootShim.S ARM64 image_size covers shim + firmware volume')
+          PY
           test -d Mu-Silicium/Binaries/salami && echo "Binaries/salami present"
           echo "Mu-Silicium ready"
 
@@ -291,6 +305,7 @@ jobs:
       PIN_UNI: 114d5fa7cfd0a8108a5c40e95dea0fd6c6aa1197
       PIN_NM: 2ff51c48d99817a3ae586108388e8a3af4cd219b
       PIN_MU: 147965d764700d020b3b76b025573d617592dabf
+      PIN_UFS: d9cdb02ce0f9a601224612cbbc791dc71c101801
       UNIXNU_UNIQUE_CHIP_ID: "3c9a72e5"
       UNIXNU_ALLOW_MISSING_FIRMWARE: "1"
     steps:
@@ -317,6 +332,14 @@ jobs:
           path: UniXNU-sheng
           submodules: false
 
+      # macOS ShengUfs (native_ufs_query_desc / rpmb_* / dme_get / store_readv / ...): the copy
+      # vendored inside UniXNU-salami is the iOS-only API and leaves sheng's kits unresolved.
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/ShengUfs
+          ref: ${{ env.PIN_UFS }}
+          path: sheng-ufs
+
       - uses: actions/checkout@v4
         with:
           repository: justinthebergejr/UniXNU-salami
@@ -334,6 +357,20 @@ jobs:
           git -C Mu-Silicium submodule update --init --depth 1 --jobs 4 -- \
             Binaries Common/Mu Common/Mu_OEM_Sample Mu_Basecore Silicium-ACPI \
             Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl
+          # Mu-Silicium 147965d's BootShim.S writes FD_SIZE alone into the ARM64 header image_size;
+          # UniXNU's bootimg verifier (and uefi-sheng's BootShim) require the complete shim + payload span.
+          python3 - <<'PY'
+          import pathlib, re
+          p = pathlib.Path('Mu-Silicium/BootShim/BootShim.S')
+          s = p.read_text()
+          if 'FD_SIZE + (_Payload - _Head)' not in s:
+              s2, n = re.subn(r'^([ \t]*\.quad[ \t]+FD_SIZE)[ \t]*/\*[ \t]*Image Size[ \t]*\*/',
+                              r'\1 + (_Payload - _Head) /* Image Size: complete shim + payload */', s, count=1, flags=re.M)
+              if n != 1:
+                  raise SystemExit('BootShim.S: unexpected FD_SIZE image header layout')
+              p.write_text(s2)
+          print('BootShim.S ARM64 image_size covers shim + firmware volume')
+          PY
           test -d Mu-Silicium/Binaries/salami && echo "Binaries/salami present"
 
       - name: Select Xcode 26.6 and install tools
@@ -390,6 +427,7 @@ jobs:
           git config --global core.sparseCheckoutCone false
           python3 orch/scripts/prepare_macos_device.py \
             --salami UniXNU-salami --sheng UniXNU-sheng --uni UniXNU \
+            --sheng-ufs sheng-ufs \
             --out UniXNU-device --defconfig orch/configs/salami_macos_defconfig \
             --data-gib 20 --unixnu-gib 48
           # fetch-aston-drivers.sh clones extra drivers into device-mac/drivers and applies salami's patches

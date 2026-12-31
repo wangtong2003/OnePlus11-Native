@@ -10,6 +10,7 @@ Merges:
 Usage:
   python3 prepare_macos_device.py \
       --salami UniXNU-salami --sheng UniXNU-sheng --uni UniXNU \
+      --sheng-ufs sheng-ufs \
       --out device-mac --defconfig configs/salami_macos_defconfig \
       --data-gib 20 --unixnu-gib 48 --disk-blocks 61332224
 """
@@ -79,6 +80,9 @@ def main():
     ap.add_argument('--salami', type=Path, required=True)
     ap.add_argument('--sheng', type=Path, required=True)
     ap.add_argument('--uni', type=Path, required=True)
+    ap.add_argument('--sheng-ufs', type=Path, default=None,
+                    help='ShengUfs checkout providing the macOS native_ufs_* driver API; '
+                         'defaults to <sheng>/drivers/ShengUfs')
     ap.add_argument('--out', type=Path, required=True)
     ap.add_argument('--defconfig', type=Path, required=True)
     ap.add_argument('--data-gib', type=int, default=20)
@@ -89,10 +93,23 @@ def main():
     salami = args.salami.resolve()
     sheng = args.sheng.resolve()
     uni = args.uni.resolve()
+    sheng_ufs = args.sheng_ufs.resolve() if args.sheng_ufs else sheng / 'drivers' / 'ShengUfs'
     out = args.out.resolve()
+    if not (sheng_ufs / 'NativeUfs.cpp').is_file():
+        raise SystemExit(f'prepare_macos_device: ShengUfs checkout not found at {sheng_ufs} (missing NativeUfs.cpp)')
     if out.exists():
         shutil.rmtree(out)
     shutil.copytree(salami, out, ignore=shutil.ignore_patterns('.git', 'out', '.cache'))
+
+    # 0. ShengUfs: salami vendors an iOS-only copy (root partition "unixnu") whose NativeUfs.cpp
+    #    does not export native_ufs_query_desc / native_ufs_rpmb_* / native_ufs_dme_get / ... that
+    #    sheng's stock macOS kits and SourceStorage link against. Use the upstream macOS ShengUfs
+    #    pin from UniXNU-sheng's submodules instead.
+    dst_ufs = out / 'drivers' / 'ShengUfs'
+    if dst_ufs.exists():
+        shutil.rmtree(dst_ufs)
+    shutil.copytree(sheng_ufs, dst_ufs, ignore=shutil.ignore_patterns('.git', 'tests'))
+    print(f'ShengUfs: using macOS driver from {sheng_ufs}')
 
     # 1. package/ = 100% stock sheng package (macOS board objects), plus an isolated salami_touch/
     #    private folder for OnePlus 11's S3908 touch driver and its private headers.
@@ -145,6 +162,12 @@ def main():
             stub_lines.append(f'__attribute__((weak)) long {sym}(void) {{ return 0; }}')
         else:
             stub_lines.append(f'__attribute__((weak, aligned(16))) unsigned long long {sym}[64] = {{0}};')
+    # Strong-undefined references from stock sheng kits that have no provider on OnePlus 11 yet.
+    # Weak definitions satisfy the static arm64e kernel link (an unresolved weak_import otherwise
+    # leaks a chained-fixup import rejected by XnuPrelink) and yield to any real driver that links.
+    stub_lines.append('/* OnePlus 11 (salami) board fallbacks for stock sheng kit references. */')
+    stub_lines.append('__attribute__((weak, aligned(16))) unsigned int aston_display_window[6] = {0};')
+    stub_lines.append('__attribute__((weak)) void sheng_camera_probe(void) {}')
     (tp_dir / 'salami_touch_stubs.c').write_text('\n'.join(stub_lines) + '\n', encoding='utf-8')
     print(f'salami_touch private folder ready; weak stubs added for {len(missing)} symbols: {missing}')
 
