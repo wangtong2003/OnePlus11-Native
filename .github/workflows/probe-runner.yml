@@ -1,16 +1,16 @@
 name: probe-runner
 on:
-  workflow_dispatch:
-    inputs:
-      runner:
-        type: string
-        required: true
-        default: macos-26-intel
+  push:
+    branches: [ci-probe-runner]
 permissions:
   contents: read
 jobs:
   probe:
-    runs-on: ${{ inputs.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26-intel, macos-26, macos-26-arm64]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
