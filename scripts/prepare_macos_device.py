@@ -173,6 +173,15 @@ def main():
     gop = replace_once(gop, old_list, new_list, 'input touch stems')
     gop_path.write_text(gop, encoding='utf-8')
 
+    # Use sheng's SoC source pin (matching xnu-12377 + macOS 26C5035r patches), and clear stale lock so
+    # unixnu fetch resolves pins from the macOS profile rather than salami's iOS lock.
+    if (sheng / 'feeds.toml').is_file():
+        shutil.copy2(sheng / 'feeds.toml', out / 'feeds.toml')
+    for stale_name in ('unixnu.lock',):
+        stale = out / stale_name
+        if stale.exists():
+            stale.unlink()
+
     # 5. Defconfig + board.toml for macOS 27.3 only.
     (out / 'configs').mkdir(exist_ok=True)
     shutil.copy2(args.defconfig, out / 'configs/salami_macos_defconfig')
