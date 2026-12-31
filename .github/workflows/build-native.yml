@@ -88,17 +88,9 @@ jobs:
           git -C Mu-Silicium fetch -q --depth 1 origin "${PIN_MU}"
           git -C Mu-Silicium checkout -q --detach "${PIN_MU}"
           git -C Mu-Silicium submodule update --init --depth 1 --jobs 4 -- \
-            Common/Mu Common/Mu_OEM_Sample Mu_Basecore Silicium-ACPI \
-            Silicon/Silicium Silicon/Qualcomm Silicon/Silicium/SiliciumPkg/Library/OpensslLib/openssl \
-            || git -C Mu-Silicium submodule update --init --jobs 4
-          mkdir -p Mu-Silicium/Binaries
-          git -C Mu-Silicium/Binaries init -q
-          git -C Mu-Silicium/Binaries remote add origin https://github.com/Project-Silicium/Device-Binaries.git
-          git -C Mu-Silicium/Binaries sparse-checkout init --cone
-          git -C Mu-Silicium/Binaries sparse-checkout set salami
-          git -C Mu-Silicium/Binaries fetch -q --depth 1 origin f878f9911485d606060a08c098f25e8dd0de1324
-          git -C Mu-Silicium/Binaries checkout -q FETCH_HEAD
-          git -C Mu-Silicium apply ../UniXNU-salami/firmware/mu-silicium-salami.patch
+            Binaries Common/Mu Common/Mu_OEM_Sample Mu_Basecore Silicium-ACPI \
+            Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl
+          test -d Mu-Silicium/Binaries/salami && echo "Binaries/salami present"
           echo "Mu-Silicium ready"
 
       - name: Install tools
@@ -320,17 +312,9 @@ jobs:
           git -C Mu-Silicium fetch -q --depth 1 origin "${PIN_MU}"
           git -C Mu-Silicium checkout -q --detach "${PIN_MU}"
           git -C Mu-Silicium submodule update --init --depth 1 --jobs 4 -- \
-            Common/Mu Common/Mu_OEM_Sample Mu_Basecore Silicium-ACPI \
-            Silicon/Silicium Silicon/Qualcomm Silicon/Silicium/SiliciumPkg/Library/OpensslLib/openssl \
-            || git -C Mu-Silicium submodule update --init --jobs 4
-          mkdir -p Mu-Silicium/Binaries
-          git -C Mu-Silicium/Binaries init -q
-          git -C Mu-Silicium/Binaries remote add origin https://github.com/Project-Silicium/Device-Binaries.git
-          git -C Mu-Silicium/Binaries sparse-checkout init --cone
-          git -C Mu-Silicium/Binaries sparse-checkout set salami
-          git -C Mu-Silicium/Binaries fetch -q --depth 1 origin f878f9911485d606060a08c098f25e8dd0de1324
-          git -C Mu-Silicium/Binaries checkout -q FETCH_HEAD
-          git -C Mu-Silicium apply ../UniXNU-salami/firmware/mu-silicium-salami.patch
+            Binaries Common/Mu Common/Mu_OEM_Sample Mu_Basecore Silicium-ACPI \
+            Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl
+          test -d Mu-Silicium/Binaries/salami && echo "Binaries/salami present"
 
       - name: Select Xcode 26.6 and install tools
         run: |
