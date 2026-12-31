@@ -402,28 +402,24 @@ jobs:
             LLD_LINK=$(find "$RUNNER_TEMP/llvm19" -name lld-link | head -n 1)
             test -n "$LLD_LINK"
             LLVM19_BIN="$(dirname "$LLD_LINK")"
-            LLVM19_LIB="$(cd "$LLVM19_BIN/../lib" && pwd)"
             echo "LLVM19_BIN=$LLVM19_BIN"
             "$LLVM19_BIN/clang" --version | head -n 1
             "$LLD_LINK" --version
             for name in clang lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
               ln -sf "$LLVM19_BIN/$name" "$TOOLCHAIN_DIR/$name"
             done
-            echo "DYLD_LIBRARY_PATH=$LLVM19_LIB" >> "$GITHUB_ENV"
 
-            # glslang: official prebuilt universal binary (avoids Intel source build of spirv-tools/glslang)
+            # glslang: official prebuilt universal binary (bin/glslang is the real static binary; glslangValidator is a symlink to it).
+            # Extract just bin/glslang (fast, no 200MB static archives needed). Do NOT set global DYLD_LIBRARY_PATH.
             GL_TAG="16.7.0"
             curl -fL --retry 3 --connect-timeout 20 -o "$RUNNER_TEMP/glslang.tar.gz" \
               "https://github.com/KhronosGroup/glslang/releases/download/${GL_TAG}/glslang-${GL_TAG}-macos-universal-release.tar.gz"
             mkdir -p "$RUNNER_TEMP/glslang"
-            tar -xzf "$RUNNER_TEMP/glslang.tar.gz" -C "$RUNNER_TEMP/glslang"
-            GV=$(find "$RUNNER_TEMP/glslang" -type f -name glslangValidator | head -n 1)
-            GLSL_LIB="$(cd "$(dirname "$GV")/../lib" && pwd)"
-            chmod +x "$GV"
-            ln -sf "$GV" /usr/local/bin/glslangValidator
-            echo "DYLD_LIBRARY_PATH=$LLVM19_LIB:$GLSL_LIB" >> "$GITHUB_ENV"
-            export DYLD_LIBRARY_PATH="$LLVM19_LIB:$GLSL_LIB"
-            glslangValidator --version | head -n 2
+            tar -xzf "$RUNNER_TEMP/glslang.tar.gz" -C "$RUNNER_TEMP/glslang" bin/glslang
+            chmod +x "$RUNNER_TEMP/glslang/bin/glslang"
+            ln -sf "$RUNNER_TEMP/glslang/bin/glslang" /usr/local/bin/glslangValidator
+            ln -sf "$RUNNER_TEMP/glslang/bin/glslang" /usr/local/bin/glslang
+            glslangValidator --version | head -n 3
 
             # Minimal brew: dtc/bison/unifdef have prebuilt bottles; ipsw formula ships prebuilt binary; mtools is a tiny C build.
             for attempt in 1 2 3; do
