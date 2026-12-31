@@ -270,6 +270,25 @@ def main():
     if old_audit not in sp:
         raise SystemExit('Could not locate audit call in build-sheng-platform-power.py')
     sp = sp.replace(old_audit, new_audit, 1)
+    # native_prelink.macho() rejects CPU_SUBTYPE_ARM64E (subtype=2), while macOS compiles drivers
+    # with -arch arm64e (and prelinks kernel.macho as arm64e). Header/segment structure is identical;
+    # normalize subtype to 0 ONLY in the in-memory buffer passed to macho() for inspection, never in
+    # the actual object files written to libShengPlatformPower.a.
+    old_import = "from native_prelink import macho, backed_offset, exports\n"
+    new_import = (
+        "from native_prelink import macho as _np_macho, backed_offset, exports\n"
+        "def macho(data, at=0):\n"
+        "    if len(data) >= at + 16:\n"
+        "        magic, cpu, subtype = struct.unpack_from('<III', data, at)\n"
+        "        if magic == 0xfeedfacf and cpu == 0x100000c and (subtype & 0xffffff) != 0:\n"
+        "            buf = bytearray(data)\n"
+        "            struct.pack_into('<I', buf, at + 12, subtype & 0xff000000)\n"
+        "            data = bytes(buf)\n"
+        "    return _np_macho(data, at)\n"
+    )
+    if old_import not in sp:
+        raise SystemExit('Could not locate native_prelink import in build-sheng-platform-power.py')
+    sp = sp.replace(old_import, new_import, 1)
     old_ref = """reference = ROOT / 'build/xnu-prelink/native-owner-ufs-rootauth3-candidate.macho'
 if not reference.exists():
     # Build products are pruned: a later candidate built from the same original kernelcache has the identical original
