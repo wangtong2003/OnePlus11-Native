@@ -32,7 +32,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: build-native-${{ github.ref }}
+  group: build-native-${{ github.ref }}-${{ inputs.target || 'both' }}
   cancel-in-progress: false
 
 env:
@@ -186,8 +186,8 @@ jobs:
           b = tomllib.loads(pathlib.Path('UniXNU-salami/board.toml').read_text())
           out = {
               'schema_version': 2,
-              'board': {'name': 'salami-fw', 'soc': 'SM8550', 'kit': 'sheng',
-                        'os_profile': 'ipados-27.0.1-24A446'},
+              'board': {'name': 'salami-fw', 'soc': 'SM8550', 'soc_source': 'sm8550',
+                        'kit': 'sheng', 'os_profile': 'ipados-27.0.1-24A446'},
               'kernel': {'defconfig': 'fw_defconfig', 'config_fragments': []},
               'firmware': b['firmware'],
               'payload': {'volume': 'SALAMIESP', 'size_mib': b['payload']['size_mib'],
