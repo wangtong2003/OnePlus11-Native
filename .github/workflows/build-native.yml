@@ -179,48 +179,21 @@ jobs:
       - name: Build iOS UEFI firmware
         run: |
           set -euo pipefail
-          mkdir -p fw-ios-device/configs
-          echo '# minimal firmware-only defconfig' > fw-ios-device/configs/fw_defconfig
           python3 - <<'PY'
-          import json, tomllib, pathlib
-          b = tomllib.loads(pathlib.Path('UniXNU-salami/board.toml').read_text())
-          out = {
-              'schema_version': 2,
-              'board': {'name': 'salami-fw', 'soc': 'SM8550', 'soc_source': 'sm8550',
-                        'kit': 'sheng', 'os_profile': 'ipados-27.0.1-24A446'},
-              'kernel': {'defconfig': 'fw_defconfig', 'config_fragments': []},
-              'firmware': b['firmware'],
-              'payload': {'volume': 'SALAMIESP', 'size_mib': b['payload']['size_mib'],
-                          'loader': 'firmware', 'title': 'iOS'},
-              'bootimg': b.get('bootimg', {'template': False}),
-          }
-          def fmt(v):
-              if isinstance(v, bool): return 'true' if v else 'false'
-              if isinstance(v, (int, str)): return json.dumps(v)
-              if isinstance(v, list): return '[' + ', '.join(json.dumps(x) for x in v) + ']'
-              raise ValueError(v)
-          lines = []
-          def walk(d, p):
-              for k, v in d.items():
-                  if not isinstance(v, dict): lines.append(f'{k} = {fmt(v)}')
-              lines.append('')
-              for k, v in d.items():
-                  if isinstance(v, dict):
-                      lines.append(f'[{p+"."+k if p else k}]')
-                      walk(v, p+'.'+k if p else k)
-          # write header tables properly
-          def emit(d, prefix=''):
-              if prefix:
-                  lines.append(f'[{prefix}]')
-              for k, v in d.items():
-                  if not isinstance(v, dict): lines.append(f'{k} = {fmt(v)}')
-              lines.append('')
-              for k, v in d.items():
-                  if isinstance(v, dict):
-                      emit(v, f'{prefix}.{k}' if prefix else k)
-          emit(out)
-          pathlib.Path('fw-ios-device/board.toml').write_text('\n'.join(lines))
-          tomllib.loads(pathlib.Path('fw-ios-device/board.toml').read_text())
+          import pathlib, shutil, re
+          dst = pathlib.Path('fw-ios-device')
+          if dst.exists():
+              shutil.rmtree(dst)
+          shutil.copytree('UniXNU-salami', dst, ignore=shutil.ignore_patterns('.git', 'out', '.cache'))
+          p = dst / 'board.toml'
+          t = p.read_text()
+          t = t.replace('os_profile = "ios-27.0.1-24A446"', 'os_profile = "ipados-27.0.1-24A446"')
+          t = re.sub(r'config_fragments\s*=\s*\[[^\]]*\]', 'config_fragments = []', t, count=1)
+          t = re.sub(r'"ipados-27\.0\.1-24A446"\s*=\s*"[^"]*"', '"ipados-27.0.1-24A446" = "salami_ipados27_defconfig"', t)
+          p.write_text(t)
+          # ensure defconfig exists and uses no missing fragments by pointing to a minimal config file
+          (dst / 'configs' / 'salami_ipados27_defconfig').write_text('CONFIG_XNU_ARM64_16K_PAGES=n\n')
+          print('fw-ios-device board prepared')
           PY
           cd uni-fw
           export UNIXNU_ROOT="$(pwd)"
@@ -303,7 +276,7 @@ jobs:
           retention-days: 3
           path: |
             UniXNU/out/salami/ios-27.0.1-24A446/salami_ios27/logs/*.log
-            uni-fw/out/salami-fw/ipados-27.0.1-24A446/fw/logs/*.log
+            uni-fw/out/salami/ipados-27.0.1-24A446/salami_ipados27/logs/*.log
 
   # =========================================================================
   # 2. Target: native macOS 27.3 (UniXNU 114d5fa7 + NativeMetal + salami glue)
