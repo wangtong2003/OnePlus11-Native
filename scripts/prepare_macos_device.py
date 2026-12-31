@@ -221,9 +221,12 @@ def main():
     if line_len > 950:
         raise SystemExit('kernel_args exceeds safe 1000-byte command line budget')
 
-    runtime = dict(ov['payload']['runtime'])
-    # Do not install sheng's 8-speaker CS35L43 audio HAL or Touch ID tools on OnePlus 11.
-    for k in ('audio_tool', 'audio_target', 'fingerprint', 'firmware_tools'):
+    # Deep-merge sheng top-level payload.runtime with macOS os_overrides just like UniXNU does.
+    runtime = dict(sheng_board['payload']['runtime'])
+    runtime.update(ov['payload']['runtime'])
+    # Do not install sheng's 8-speaker CS35L43 audio HAL, wallpapers or Touch ID tools on OnePlus 11.
+    for k in ('audio_tool', 'audio_target', 'fingerprint', 'firmware_tools',
+              'wallpapers', 'wallpaper_tool', 'wifi_launchd_cache', 'bluetooth_tool'):
         runtime.pop(k, None)
     runtime.update({
         'data_gib': args.data_gib,
@@ -232,9 +235,8 @@ def main():
         'gpu_backend': 'native',
         'boot_shims': True,
         'wifi_tool': 'scripts/build-wifi-userspace.py',
-        'bluetooth_tool': 'scripts/build-bluetooth-userspace.py',
+        'trust_components': ['StaticTrustCache', 'Cryptex1,SystemTrustCache', 'Cryptex1,AppTrustCache'],
     })
-    runtime.pop('wifi_launchd_cache', None)
 
     board = {
         'schema_version': 2,
