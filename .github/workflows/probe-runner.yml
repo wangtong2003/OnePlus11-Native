@@ -1,0 +1,57 @@
+name: probe-runner
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        type: string
+        required: true
+        default: macos-26-intel
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 20
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+      HOMEBREW_NO_ENV_HINTS: 1
+    steps:
+      - name: System info and Xcode check
+        timeout-minutes: 2
+        run: |
+          set -x
+          uname -a
+          sw_vers
+          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize || true
+          ls -d /Applications/Xcode*.app
+          export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+          xcodebuild -version
+          df -h /
+      - name: Brew bottle availability
+        timeout-minutes: 2
+        run: |
+          brew info --json=v2 dtc llvm lld cmake mtools ninja bison pkgconf rustup unifdef zstd openssl@3 glslang > /tmp/brewinfo.json
+          python3 - <<'PY'
+          import json
+          d = json.load(open('/tmp/brewinfo.json'))
+          for f in d['formulae']:
+              files = (f.get('bottle') or {}).get('stable', {}).get('files', {})
+              print(f['name'], f['version'], 'bottles=', sorted(files.keys()))
+          PY
+      - name: Brew install batch 1 (core)
+        timeout-minutes: 4
+        run: brew install --verbose dtc cmake mtools ninja bison pkgconf unifdef zstd openssl@3 glslang 2>&1
+      - name: Brew install llvm lld
+        timeout-minutes: 5
+        run: brew install --verbose llvm lld 2>&1
+      - name: Brew install rustup and ipsw
+        timeout-minutes: 4
+        run: brew install --verbose rustup blacktop/tap/ipsw 2>&1
+      - name: Rustup toolchains
+        timeout-minutes: 4
+        run: |
+          set -x
+          export PATH="$HOME/.cargo/bin:$(brew --prefix rustup)/bin:$PATH"
+          rustup toolchain install stable --profile minimal --component rust-src
+          rustup toolchain install 1.98.0 --profile minimal --component rust-src
