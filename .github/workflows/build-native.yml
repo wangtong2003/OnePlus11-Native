@@ -390,8 +390,33 @@ jobs:
             --salami UniXNU-salami --sheng UniXNU-sheng --uni UniXNU \
             --out UniXNU-device --defconfig orch/configs/salami_macos_defconfig \
             --data-gib 20 --unixnu-gib 48
-          # fetch-aston-drivers.sh clones extra drivers into device-mac/drivers and applies salami's patches (e.g. QcomDwc3)
+          # fetch-aston-drivers.sh clones extra drivers into device-mac/drivers and applies salami's patches
           bash UniXNU-device/scripts/fetch-aston-drivers.sh "$GITHUB_WORKSPACE/UniXNU-device"
+          # Override board drivers with sheng's exact official pins (macOS 26C5035r compatible), then fetch matching Linux ath12k sources.
+          python3 - <<'PY'
+          import subprocess, pathlib, shutil
+          pins = {
+              'Ath12kWifi': '247804bdb864f8ac7c7f3f105ed00954ebaae171',
+              'QcomDwc3': '61dec8a73bf578217fca406339cb4948a5466fa8',
+              'QcaBluetooth': '2e10ce0cb3282d24ba511dc3ac11b9d108ec2073',
+              'ShengHidInput': '57ad33add7ec79c129c0c657307e009c2f09ff3a',
+          }
+          root = pathlib.Path('UniXNU-device')
+          for name, sha in pins.items():
+              d = root / 'drivers' / name
+              url = f'https://github.com/UniXNU/{name}.git'
+              if d.exists():
+                  shutil.rmtree(d)
+              d.mkdir(parents=True)
+              subprocess.run(['git', 'init', '-q', str(d)], check=True)
+              subprocess.run(['git', '-C', str(d), 'remote', 'add', 'origin', url], check=True)
+              subprocess.run(['git', '-C', str(d), 'fetch', '-q', '--depth', '1', 'origin', sha], check=True)
+              subprocess.run(['git', '-C', str(d), 'checkout', '-q', '--detach', 'FETCH_HEAD'], check=True)
+              print('pinned driver', name, sha, flush=True)
+          fetch_tool = root / 'drivers/Ath12kWifi/tools/fetch-sources.py'
+          if fetch_tool.is_file():
+              subprocess.run(['python3', str(fetch_tool)], check=True)
+          PY
           python3 UniXNU-device/scripts/prepare-salami-tfa.py || true
 
       - name: Firmware DTB, ZAP and Wi-Fi/Bluetooth firmware inputs
