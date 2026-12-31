@@ -373,43 +373,95 @@ jobs:
           PY
           test -d Mu-Silicium/Binaries/salami && echo "Binaries/salami present"
 
-      - name: Select Xcode 26.6 and install tools
+      - name: Select Xcode 26.6 and install tools (fast prebuilt path)
+        timeout-minutes: 25
         run: |
           set -euo pipefail
           if [ -d /Applications/Xcode_26.6.app/Contents/Developer ]; then
-            echo "DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer" >> "$GITHUB_ENV"
+            DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
           else
             LATEST=$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)
-            echo "DEVELOPER_DIR=${LATEST:-/Applications/Xcode.app}/Contents/Developer" >> "$GITHUB_ENV"
+            DEVELOPER_DIR="${LATEST:-/Applications/Xcode.app}/Contents/Developer"
           fi
-          export DEVELOPER_DIR=$(grep DEVELOPER_DIR "$GITHUB_ENV" | head -n 1 | cut -d= -f2-)
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          export DEVELOPER_DIR
           xcodebuild -version
-          for attempt in 1 2 3; do
-            brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup unifdef zstd openssl@3 glslang blacktop/tap/ipsw && break
-            echo "brew retry $attempt"; sleep 30
-          done
-          LLVM_PREFIX=$(brew --prefix llvm)
-          LLD_PREFIX=$(brew --prefix lld)
-          BISON_PREFIX=$(brew --prefix bison)
-          {
-            echo "$HOME/.cargo/bin"
-            echo "$BISON_PREFIX/bin"
-          } >> "$GITHUB_PATH"
+
+          ARCH="$(uname -m)"
           TOOLCHAIN_DIR="$(pwd)/uefi-toolchain"
           mkdir -p "$TOOLCHAIN_DIR"
-          for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy; do
-            ln -sf "$LLVM_PREFIX/bin/$name" "$TOOLCHAIN_DIR/$name"
-          done
-          ln -sf "$LLD_PREFIX/bin/lld-link" "$TOOLCHAIN_DIR/lld-link"
+
+          if [ "$ARCH" = "x86_64" ]; then
+            # Intel macOS runners no longer get Homebrew bottles for llvm/lld (source builds take hours).
+            # Official prebuilt LLVM 19.1.7 provides clang, lld-link, llvm-lib and llvm-rc all at matching version 19.1.7.
+            echo "Downloading official prebuilt LLVM 19.1.7 macOS x86_64..."
+            curl -fL --retry 3 --connect-timeout 20 -o "$RUNNER_TEMP/llvm19.tar.xz" \
+              https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/LLVM-19.1.7-macOS-X64.tar.xz
+            mkdir -p "$RUNNER_TEMP/llvm19"
+            tar -xf "$RUNNER_TEMP/llvm19.tar.xz" -C "$RUNNER_TEMP/llvm19"
+            LLD_LINK=$(find "$RUNNER_TEMP/llvm19" -type f -name lld-link | head -n 1)
+            LLVM19_BIN="$(dirname "$LLD_LINK")"
+            LLVM19_LIB="$(cd "$LLVM19_BIN/../lib" && pwd)"
+            echo "LLVM19_BIN=$LLVM19_BIN"
+            "$LLVM19_BIN/clang" --version | head -n 1
+            "$LLD_LINK" --version
+            for name in clang lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+              ln -sf "$LLVM19_BIN/$name" "$TOOLCHAIN_DIR/$name"
+            done
+            echo "DYLD_LIBRARY_PATH=$LLVM19_LIB" >> "$GITHUB_ENV"
+
+            # glslang: official prebuilt universal binary (avoids Intel source build of spirv-tools/glslang)
+            GL_TAG="16.7.0"
+            curl -fL --retry 3 --connect-timeout 20 -o "$RUNNER_TEMP/glslang.tar.gz" \
+              "https://github.com/KhronosGroup/glslang/releases/download/${GL_TAG}/glslang-${GL_TAG}-macos-universal-release.tar.gz"
+            mkdir -p "$RUNNER_TEMP/glslang"
+            tar -xzf "$RUNNER_TEMP/glslang.tar.gz" -C "$RUNNER_TEMP/glslang"
+            GV=$(find "$RUNNER_TEMP/glslang" -type f -name glslangValidator | head -n 1)
+            GLSL_LIB="$(cd "$(dirname "$GV")/../lib" && pwd)"
+            chmod +x "$GV"
+            ln -sf "$GV" /usr/local/bin/glslangValidator
+            echo "DYLD_LIBRARY_PATH=$LLVM19_LIB:$GLSL_LIB" >> "$GITHUB_ENV"
+            export DYLD_LIBRARY_PATH="$LLVM19_LIB:$GLSL_LIB"
+            glslangValidator --version | head -n 2
+
+            # Minimal brew: dtc/bison/unifdef have prebuilt bottles; ipsw formula ships prebuilt binary; mtools is a tiny C build.
+            for attempt in 1 2 3; do
+              brew install dtc bison unifdef mtools blacktop/tap/ipsw && break
+              echo "brew retry $attempt"; sleep 15
+            done
+          else
+            for attempt in 1 2 3; do
+              brew install llvm lld glslang dtc bison mtools unifdef blacktop/tap/ipsw && break
+              echo "brew retry $attempt"; sleep 20
+            done
+            LLVM_PREFIX="$(brew --prefix llvm)"
+            LLD_PREFIX="$(brew --prefix lld)"
+            for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+              ln -sf "$LLVM_PREFIX/bin/$name" "$TOOLCHAIN_DIR/$name"
+            done
+            ln -sf "$LLD_PREFIX/bin/lld-link" "$TOOLCHAIN_DIR/lld-link"
+          fi
+
+          BISON_PREFIX="$(brew --prefix bison)"
+          {
+            echo "$HOME/.cargo/bin"
+            echo "$(brew --prefix rustup)/bin"
+            echo "$BISON_PREFIX/bin"
+          } >> "$GITHUB_PATH"
+          echo "PKG_CONFIG_PATH=$(brew --prefix openssl@3)/lib/pkgconfig" >> "$GITHUB_ENV"
           {
             echo "CLANG_BIN=$TOOLCHAIN_DIR/"
             echo "NATIVE_METAL_DIR=$GITHUB_WORKSPACE/NativeMetal"
             echo "UNIXNU_NATIVEMETAL_DIR=$GITHUB_WORKSPACE/NativeMetal"
           } >> "$GITHUB_ENV"
+
+          export PATH="$HOME/.cargo/bin:$(brew --prefix rustup)/bin:$PATH"
+          export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
           RUST_CHANNEL="stable"
           if [ -f NativeMetal/rust-toolchain.toml ]; then
             RUST_CHANNEL=$(python3 -c "import tomllib;print(tomllib.load(open('NativeMetal/rust-toolchain.toml','rb'))['toolchain']['channel'])")
           fi
+          echo "RUST_CHANNEL=$RUST_CHANNEL"
           rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src || true
           rustup toolchain install 1.98.0 --profile minimal --component rust-src || true
           rustup target add --toolchain "$RUST_CHANNEL" aarch64-apple-darwin || true
@@ -417,9 +469,13 @@ jobs:
           rustup default "$RUST_CHANNEL" || true
           echo "CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=clang" >> "$GITHUB_ENV"
           echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+
           for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool mformat mcopy mtype ipsw unifdef zstd; do
             command -v "$t" >/dev/null || { echo "missing tool: $t"; exit 1; }
           done
+          "$TOOLCHAIN_DIR/clang" --version | head -n 1
+          "$TOOLCHAIN_DIR/lld-link" --version
+          df -h .
 
       - name: Prepare drivers and assemble macOS device tree
         run: |
