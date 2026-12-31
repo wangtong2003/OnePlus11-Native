@@ -27,11 +27,12 @@ except ModuleNotFoundError:
             return _toml.loads(s)
 from pathlib import Path
 
-# Touch files owned by salami that must NOT be overwritten by sheng's Novatek versions.
-KEEP_SALAMI_TOUCH = {
+# Touch files owned by salami that are placed in an isolated private subfolder package/salami_touch/
+# so sheng's own package/ headers (GeniI2c.h, TouchBoard.h, etc.) stay 100% stock for sheng sources.
+SALAMI_TOUCH_FILES = (
     'TouchProbe.cpp', 'TouchBoard.h', 'TouchTrace.h', 'S3910.c', 'S3910.h',
-    'GeniI2c.c', 'GeniI2c.h', 'AppsSmmuLock.h', 'SmmuBypass.h',
-}
+    'GeniI2c.c', 'GeniI2c.h',
+)
 
 
 def fmt(v):
@@ -93,20 +94,59 @@ def main():
         shutil.rmtree(out)
     shutil.copytree(salami, out, ignore=shutil.ignore_patterns('.git', 'out', '.cache'))
 
-    # 1. Merge sheng package (macOS board objects) into package/, preserving salami touch files.
+    # 1. package/ = 100% stock sheng package (macOS board objects), plus an isolated salami_touch/
+    #    private folder for OnePlus 11's S3908 touch driver and its private headers.
     dst_pkg = out / 'package'
-    for src in (sheng / 'package').rglob('*'):
-        rel = src.relative_to(sheng / 'package')
-        if rel.parts[0] in ('linux-log', 'linux-ref', 'tests', 'NativeIOA2Audio'):
-            continue
-        target = dst_pkg / rel
-        if src.is_dir():
-            target.mkdir(parents=True, exist_ok=True)
+    if dst_pkg.exists():
+        shutil.rmtree(dst_pkg)
+    shutil.copytree(sheng / 'package', dst_pkg,
+                    ignore=shutil.ignore_patterns('linux-log', 'linux-ref', 'tests', 'NativeIOA2Audio'))
+
+    tp_dir = dst_pkg / 'salami_touch'
+    tp_dir.mkdir(parents=True, exist_ok=True)
+    salami_pkg = salami / 'package'
+
+    def convert_i2c(text):
+        return (text
+                .replace('#include "GeniI2c.h"', '#include "stouch_i2c.h"')
+                .replace('GeniI2c', 'STouchI2c')
+                .replace('geni_i2c_', 'stouch_i2c_'))
+
+    (tp_dir / 'stouch_i2c.h').write_text(convert_i2c((salami_pkg / 'GeniI2c.h').read_text(encoding='utf-8')), encoding='utf-8')
+    (tp_dir / 'stouch_i2c.c').write_text(convert_i2c((salami_pkg / 'GeniI2c.c').read_text(encoding='utf-8')), encoding='utf-8')
+    for name in ('TouchBoard.h', 'TouchTrace.h', 'S3910.h', 'S3910.c'):
+        shutil.copy2(salami_pkg / name, tp_dir / name)
+    tp_text = (salami_pkg / 'TouchProbe.cpp').read_text(encoding='utf-8')
+    tp_text = (tp_text.replace('#include "GeniI2c.h"', '#include "stouch_i2c.h"')
+                     .replace('GeniI2c', 'STouchI2c')
+                     .replace('geni_i2c_', 'stouch_i2c_'))
+    (tp_dir / 'TouchProbe.cpp').write_text(tp_text, encoding='utf-8')
+
+    # Generate weak stubs ONLY for touch symbols referenced by sheng's other sources that do not
+    # appear anywhere in salami's TouchProbe.cpp (guarantees no duplicate symbols with real defs).
+    import re as _re
+    refs = set()
+    for f in dst_pkg.rglob('*'):
+        if f.is_file() and f.suffix in ('.cpp', '.c', '.mm') and 'salami_touch' not in f.parts:
+            txt = f.read_text(encoding='utf-8', errors='ignore')
+            for m in _re.finditer(r'\b(native_touch_\w+|sheng_touch_\w+)\b', txt):
+                refs.add(m.group(1))
+    missing = sorted(s for s in refs if s not in tp_text)
+    stub_lines = ['/* Weak fallback stubs for Novatek/Sheng-only touch symbols not exported by S3908 TouchProbe. */']
+    for sym in missing:
+        # Check whether other sources call it like a function or read it as a variable (default variable).
+        is_func = False
+        for f in dst_pkg.rglob('*'):
+            if f.is_file() and f.suffix in ('.cpp', '.c') and 'salami_touch' not in f.parts:
+                if _re.search(_re.escape(sym) + r'\s*\(', f.read_text(encoding='utf-8', errors='ignore')):
+                    is_func = True
+                    break
+        if is_func:
+            stub_lines.append(f'__attribute__((weak)) long {sym}(void) {{ return 0; }}')
         else:
-            if rel.as_posix() in KEEP_SALAMI_TOUCH:
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, target)
+            stub_lines.append(f'__attribute__((weak, aligned(16))) unsigned long long {sym}[64] = {{0}};')
+    (tp_dir / 'salami_touch_stubs.c').write_text('\n'.join(stub_lines) + '\n', encoding='utf-8')
+    print(f'salami_touch private folder ready; weak stubs added for {len(missing)} symbols: {missing}')
 
     # 2. Merge sheng scripts and fixtures (overwriting salami's 24A446-only board builder), then
     #    restore salami-specific helper scripts that sheng lacks or has device-specific variants of.
@@ -142,12 +182,15 @@ def main():
     old_comp = re.search(r"        'ShengInputTransport': \[.*?\],\n    \}\n", sds, re.S)
     if not old_comp:
         raise SystemExit('Could not locate ShengInputTransport block in build-sheng-source-drivers.py')
+    tp_priv = "device / 'package/salami_touch'"
     new_comp = (
         "        'ShengInputTransport': [\n"
-        "            (device / 'package/TouchProbe.cpp', ['-I', str(device / 'package'), '-I', str(ROOT / 'drivers/QcomGeniSpi')]),\n"
+        f"            ({tp_priv} / 'TouchProbe.cpp', ['-I', str({tp_priv}), '-I', str(device / 'package'), '-I', str(ROOT / 'drivers/QcomGeniSpi')]),\n"
         "            (device / 'package/ButtonProbe.cpp', ['-I', str(device / 'package')]),\n"
         "            (ROOT / 'drivers/QcomGeniSpi/GeniSpi.c', []),\n"
-        "            (device / 'package/S3910.c', ['-I', str(device / 'package')]),\n"
+        f"            ({tp_priv} / 'S3910.c', ['-I', str({tp_priv})]),\n"
+        f"            ({tp_priv} / 'stouch_i2c.c', ['-I', str({tp_priv})]),\n"
+        f"            ({tp_priv} / 'salami_touch_stubs.c', ['-I', str({tp_priv})]),\n"
         "            (firmware_source, []),\n"
         "        ],\n    }\n"
     )
@@ -173,7 +216,7 @@ def main():
     gop_path = dst_scr / 'build-gop-legacy-display-27.py'
     gop = gop_path.read_text(encoding='utf-8')
     old_list = "('TouchProbe', 'ButtonProbe', 'GeniSpi', 'NvtProtocol', 'NvtTouchCore', 'NvtFirmware')"
-    new_list = "('TouchProbe', 'ButtonProbe', 'GeniSpi', 'S3910')"
+    new_list = "('TouchProbe', 'ButtonProbe', 'GeniSpi', 'S3910', 'stouch_i2c', 'salami_touch_stubs')"
     gop = replace_once(gop, old_list, new_list, 'input touch stems')
     gop_path.write_text(gop, encoding='utf-8')
 
