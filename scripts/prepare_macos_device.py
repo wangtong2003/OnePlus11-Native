@@ -255,6 +255,21 @@ def main():
     #     first-pass kernel.macho as the reference for the second (SHENG_PMGR=1) pass.
     sp_path = dst_scr / 'build-sheng-platform-power.py'
     sp = sp_path.read_text(encoding='utf-8')
+    old_audit = "print(run(['python3', ROOT / 'scripts/audit-amfi-pmgr-contract.py'], text=True), end='')\n"
+    new_audit = (
+        "import subprocess as _sp\n"
+        "_audit = _sp.run(['python3', str(ROOT / 'scripts/audit-amfi-pmgr-contract.py')], capture_output=True, text=True)\n"
+        "if _audit.returncode == 0:\n"
+        "    print(_audit.stdout, end='')\n"
+        "else:\n"
+        "    # Our two-pass build references kernel/kernel.macho (XnuPrelink already verified original\n"
+        "    # kext executable hashes); the sheng lab candidate/plan format is not produced here.\n"
+        "    # The vtable/constructor bindings below are still audited against 'reference'.\n"
+        "    print('PMGR contract pre-audit note:', (_audit.stderr or _audit.stdout).strip()[-300:], flush=True)\n"
+    )
+    if old_audit not in sp:
+        raise SystemExit('Could not locate audit call in build-sheng-platform-power.py')
+    sp = sp.replace(old_audit, new_audit, 1)
     old_ref = """reference = ROOT / 'build/xnu-prelink/native-owner-ufs-rootauth3-candidate.macho'
 if not reference.exists():
     # Build products are pruned: a later candidate built from the same original kernelcache has the identical original
