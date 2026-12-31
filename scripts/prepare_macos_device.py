@@ -148,17 +148,21 @@ def main():
         "            (device / 'package/ButtonProbe.cpp', ['-I', str(device / 'package')]),\n"
         "            (ROOT / 'drivers/QcomGeniSpi/GeniSpi.c', []),\n"
         "            (device / 'package/S3910.c', ['-I', str(device / 'package')]),\n"
+        "            (firmware_source, []),\n"
         "        ],\n    }\n"
     )
     sds = sds[:old_comp.start()] + new_comp + sds[old_comp.end():]
-    # Neutralize the mandatory Novatek firmware lookup (TouchProbe/S3910 keep firmware in controller flash).
+    # Provide a stub NvtFirmware.c object so report generation and partial link find native_touch_firmware.
     old_fw = re.search(r"    firmware = Path\(args\.touch_firmware\).*?    components = \{", sds, re.S)
     if not old_fw:
         raise SystemExit('Could not locate firmware block in build-sheng-source-drivers.py')
     fw_stub = (
+        "    firmware = out / 'NvtFirmware.stub.bin'\n"
+        "    firmware.write_bytes(b'\\0')\n"
+        "    data = b'\\0'\n"
         "    firmware_source = out / 'NvtFirmware.c'\n"
-        "    firmware_source.write_text('/* Unused on S3908 boards. */\\n#include <stdint.h>\\n'\n"
-        "                               'const uint32_t native_touch_firmware_size = 0;\\n'\n"
+        "    firmware_source.write_text('/* Unused placeholder on S3908 boards. */\\n#include <stdint.h>\\n'\n"
+        "                               'const uint32_t native_touch_firmware_size = 1;\\n'\n"
         "                               'const uint8_t native_touch_firmware[1] = {0};\\n')\n"
         "    components = {"
     )
