@@ -7,39 +7,19 @@ permissions:
 jobs:
   probe:
     runs-on: macos-26-intel
-    timeout-minutes: 30
-    env:
-      HOMEBREW_NO_AUTO_UPDATE: 1
-      HOMEBREW_NO_INSTALL_CLEANUP: 1
-      HOMEBREW_NO_ENV_HINTS: 1
+    timeout-minutes: 5
     steps:
-      - name: Brew bottle availability
-        timeout-minutes: 2
+      - name: Inspect brew config, env, preinstalled tools and bottle fetch
+        timeout-minutes: 3
         run: |
-          brew info --json=v2 dtc llvm lld cmake mtools ninja bison pkgconf rustup unifdef zstd openssl@3 glslang > /tmp/brewinfo.json
-          python3 - <<'PY'
-          import json
-          d = json.load(open('/tmp/brewinfo.json'))
-          for f in d['formulae']:
-              files = (f.get('bottle') or {}).get('stable', {}).get('files', {})
-              print(f['name'], f['versions']['stable'], 'bottles=', sorted(files.keys()))
-          PY
-      - name: Brew install batch 1 (core)
-        timeout-minutes: 4
-        run: brew install dtc cmake mtools ninja bison pkgconf unifdef zstd openssl@3 glslang
-      - name: Brew install llvm
-        timeout-minutes: 5
-        run: brew install llvm
-      - name: Brew install lld
-        timeout-minutes: 5
-        run: brew install lld
-      - name: Brew install rustup and ipsw
-        timeout-minutes: 4
-        run: brew install rustup blacktop/tap/ipsw
-      - name: Rustup toolchains
-        timeout-minutes: 4
-        run: |
-          set -x
-          export PATH="$HOME/.cargo/bin:$(brew --prefix rustup)/bin:$PATH"
-          RUSTUP_HOME=/usr/local/var/rustup rustup toolchain install stable --profile minimal --component rust-src || rustup toolchain install stable --profile minimal --component rust-src
-          rustup toolchain install 1.98.0 --profile minimal --component rust-src
+          env | grep -i -E "HOMEBREW|PROXY" || true
+          brew config | head -n 40
+          echo "=== brew --prefix llvm@20 ==="
+          ls $(brew --prefix llvm@20)/bin 2>&1 | head -n 60
+          echo "=== which tools ==="
+          which -a clang ld64.lld lld clang++ ld64 lld-link llvm-ar || true
+          ls /usr/local/opt | head -n 40
+          echo "=== test official bottle API directly ==="
+          curl -sL --max-time 15 "https://formulae.brew.sh/api/formula/cmake.json" -o /tmp/cmake.json
+          python3 -c "import json; d=json.load(open('/tmp/cmake.json')); print('official cmake bottles:', list(d['bottle']['stable']['files'].keys()))"
+          brew info --json=v2 cmake | python3 -c "import json,sys; d=json.load(sys.stdin); print('local brew info cmake:', d['formulae'][0]['bottle'])"
