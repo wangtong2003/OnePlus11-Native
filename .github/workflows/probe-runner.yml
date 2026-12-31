@@ -5,21 +5,17 @@ on:
 permissions:
   contents: read
 jobs:
-  probe:
-    runs-on: macos-26-intel
+  probe-arm:
+    runs-on: macos-26
     timeout-minutes: 5
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
     steps:
-      - name: Inspect brew config, env, preinstalled tools and bottle fetch
-        timeout-minutes: 3
+      - name: Check arm64 runner and preinstalled tools
+        timeout-minutes: 2
         run: |
-          env | grep -i -E "HOMEBREW|PROXY" || true
-          brew config | head -n 40
-          echo "=== brew --prefix llvm@20 ==="
-          ls $(brew --prefix llvm@20)/bin 2>&1 | head -n 60
-          echo "=== which tools ==="
-          which -a clang ld64.lld lld clang++ ld64 lld-link llvm-ar || true
-          ls /usr/local/opt | head -n 40
-          echo "=== test official bottle API directly ==="
-          curl -sL --max-time 15 "https://formulae.brew.sh/api/formula/cmake.json" -o /tmp/cmake.json
-          python3 -c "import json; d=json.load(open('/tmp/cmake.json')); print('official cmake bottles:', list(d['bottle']['stable']['files'].keys()))"
-          brew info --json=v2 cmake | python3 -c "import json,sys; d=json.load(sys.stdin); print('local brew info cmake:', d['formulae'][0]['bottle'])"
+          uname -m
+          brew --prefix
+          which -a clang ninja cmake rustup zstd mcopy
+          ls $(brew --prefix llvm@20)/bin | grep -E "^(clang|llvm-lib|llvm-rc|llvm-nm|llvm-objcopy|ld.lld|lld)" || true
+          ls /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ | grep -E "lld|clang|llvm" || true
