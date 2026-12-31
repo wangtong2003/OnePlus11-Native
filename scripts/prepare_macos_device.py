@@ -259,6 +259,7 @@ def main():
         'kernel': {
             'defconfig': 'salami_macos_defconfig',
             'config_fragments': ov['kernel']['config_fragments'],
+            'patch_series': ['arch:patches/xnu/series', 'soc:patches/xnu-12377/series', 'os:patches/xnu/series', 'device:patches/xnu-12377/series'],
             'archives': ov['kernel']['archives'],
             'embedded_components': ov['kernel']['embedded_components'],
         },
