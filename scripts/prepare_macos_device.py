@@ -1,0 +1,316 @@
+#!/usr/bin/env python3
+"""Assemble a OnePlus 11 (salami) macOS 27.3 device directory.
+
+Merges:
+  - UniXNU-salami (justinthebergejr): salami UEFI patch, dts, unixnu-only ShengUfs,
+    S3908 touch sources, ath12k/qca driver fetch script and policies.
+  - UniXNU-sheng (macOS reference board on SM8550): macOS board objects, build
+    scripts, 26C5035r ABI fixtures and signed macOS root policies.
+
+Usage:
+  python3 prepare_macos_device.py \
+      --salami UniXNU-salami --sheng UniXNU-sheng --uni UniXNU \
+      --out device-mac --defconfig configs/salami_macos_defconfig \
+      --data-gib 20 --unixnu-gib 48 --disk-blocks 61332224
+"""
+import argparse
+import json
+import re
+import shutil
+try:
+    import tomllib
+except ModuleNotFoundError:
+    import toml as _toml
+    class tomllib:  # type: ignore
+        @staticmethod
+        def loads(s):
+            return _toml.loads(s)
+from pathlib import Path
+
+# Touch files owned by salami that must NOT be overwritten by sheng's Novatek versions.
+KEEP_SALAMI_TOUCH = {
+    'TouchProbe.cpp', 'TouchBoard.h', 'TouchTrace.h', 'S3910.c', 'S3910.h',
+    'GeniI2c.c', 'GeniI2c.h', 'AppsSmmuLock.h', 'SmmuBypass.h',
+}
+
+
+def fmt(v):
+    if isinstance(v, bool):
+        return 'true' if v else 'false'
+    if isinstance(v, int):
+        return str(v)
+    if isinstance(v, str):
+        return json.dumps(v, ensure_ascii=False)
+    if isinstance(v, list):
+        if all(isinstance(x, str) for x in v):
+            return '[' + ', '.join(json.dumps(x, ensure_ascii=False) for x in v) + ']'
+        raise SystemExit(f'Nested non-string list not supported in emitter: {v!r}')
+    raise SystemExit(f'Unsupported value in TOML emitter: {type(v)} {v!r}')
+
+
+def emit_toml(data):
+    lines = []
+
+    def walk(table, prefix):
+        scalars = {k: v for k, v in table.items() if not isinstance(v, dict)}
+        subs = {k: v for k, v in table.items() if isinstance(v, dict)}
+        if prefix:
+            lines.append(f'[{prefix}]')
+        for k, v in scalars.items():
+            lines.append(f'{k} = {fmt(v)}')
+        lines.append('')
+        for k, sub in subs.items():
+            walk(sub, f'{prefix}.{k}' if prefix else k)
+
+    walk(data, '')
+    return '\n'.join(lines)
+
+
+def replace_once(text, old, new, label):
+    count = text.count(old)
+    if count != 1:
+        raise SystemExit(f'prepare_macos_device: expected exactly 1 match for {label}, found {count}')
+    return text.replace(old, new, 1)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--salami', type=Path, required=True)
+    ap.add_argument('--sheng', type=Path, required=True)
+    ap.add_argument('--uni', type=Path, required=True)
+    ap.add_argument('--out', type=Path, required=True)
+    ap.add_argument('--defconfig', type=Path, required=True)
+    ap.add_argument('--data-gib', type=int, default=20)
+    ap.add_argument('--unixnu-gib', type=int, default=48)
+    ap.add_argument('--disk-blocks', type=int, default=61332224)
+    args = ap.parse_args()
+
+    salami = args.salami.resolve()
+    sheng = args.sheng.resolve()
+    uni = args.uni.resolve()
+    out = args.out.resolve()
+    if out.exists():
+        shutil.rmtree(out)
+    shutil.copytree(salami, out, ignore=shutil.ignore_patterns('.git', 'out', '.cache'))
+
+    # 1. Merge sheng package (macOS board objects) into package/, preserving salami touch files.
+    dst_pkg = out / 'package'
+    for src in (sheng / 'package').rglob('*'):
+        rel = src.relative_to(sheng / 'package')
+        if rel.parts[0] in ('linux-log', 'linux-ref', 'tests', 'NativeIOA2Audio'):
+            continue
+        target = dst_pkg / rel
+        if src.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+        else:
+            if rel.as_posix() in KEEP_SALAMI_TOUCH:
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, target)
+
+    # 2. Merge sheng scripts and fixtures (overwriting salami's 24A446-only board builder), then
+    #    restore salami-specific helper scripts that sheng lacks or has device-specific variants of.
+    dst_scr = out / 'scripts'
+    for src in (sheng / 'scripts').rglob('*'):
+        rel = src.relative_to(sheng / 'scripts')
+        if '__pycache__' in rel.parts:
+            continue
+        # Do not copy sheng's iPadOS-only policies (keeps 26C5035r policy glob unambiguous).
+        if rel.parts[0] == 'policies' and len(rel.parts) > 1 and rel.parts[1] != 'macos-27.3-26C5035r':
+            continue
+        target = dst_scr / rel
+        if src.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, target)
+
+    # Restore salami scripts that must stay salami's:
+    for keep in ('fetch-aston-drivers.sh', 'prefetch-ath12k-sources.py', 'make-vroot-tables.py',
+                 'stage-aston-root-policies.py', 'prepare-salami-tfa.py', 'fix-upstream-mesa-patch.py'):
+        p = salami / 'scripts' / keep
+        if p.is_file():
+            shutil.copy2(p, dst_scr / keep)
+    # Ensure salami iOS policies directory is removed from macOS device tree so scripts/policies/*26C5035r* is the only match.
+    for pol in list((dst_scr / 'policies').iterdir()):
+        if pol.is_dir() and '26C5035r' not in pol.name:
+            shutil.rmtree(pol)
+
+    # 3. Custom build-sheng-source-drivers.py: compile salami's S3908 TouchProbe + S3910 + GeniSpi + ButtonProbe,
+    #    with no Novatek firmware requirement.
+    sds = (uni / 'scripts/build-sheng-source-drivers.py').read_text(encoding='utf-8')
+    old_comp = re.search(r"        'ShengInputTransport': \[.*?\],\n    \}\n", sds, re.S)
+    if not old_comp:
+        raise SystemExit('Could not locate ShengInputTransport block in build-sheng-source-drivers.py')
+    new_comp = (
+        "        'ShengInputTransport': [\n"
+        "            (device / 'package/TouchProbe.cpp', ['-I', str(device / 'package'), '-I', str(ROOT / 'drivers/QcomGeniSpi')]),\n"
+        "            (device / 'package/ButtonProbe.cpp', ['-I', str(device / 'package')]),\n"
+        "            (ROOT / 'drivers/QcomGeniSpi/GeniSpi.c', []),\n"
+        "            (device / 'package/S3910.c', ['-I', str(device / 'package')]),\n"
+        "        ],\n    }\n"
+    )
+    sds = sds[:old_comp.start()] + new_comp + sds[old_comp.end():]
+    # Neutralize the mandatory Novatek firmware lookup (TouchProbe/S3910 keep firmware in controller flash).
+    old_fw = re.search(r"    firmware = Path\(args\.touch_firmware\).*?    components = \{", sds, re.S)
+    if not old_fw:
+        raise SystemExit('Could not locate firmware block in build-sheng-source-drivers.py')
+    fw_stub = (
+        "    firmware_source = out / 'NvtFirmware.c'\n"
+        "    firmware_source.write_text('/* Unused on S3908 boards. */\\n#include <stdint.h>\\n'\n"
+        "                               'const uint32_t native_touch_firmware_size = 0;\\n'\n"
+        "                               'const uint8_t native_touch_firmware[1] = {0};\\n')\n"
+        "    components = {"
+    )
+    sds = sds[:old_fw.start()] + fw_stub + sds[old_fw.end():]
+    (dst_scr / 'build-sheng-source-drivers.py').write_text(sds, encoding='utf-8')
+
+    # 4. Patch sheng's build-gop-legacy-display-27.py to link salami's touch objects instead of Novatek ones.
+    gop_path = dst_scr / 'build-gop-legacy-display-27.py'
+    gop = gop_path.read_text(encoding='utf-8')
+    old_list = "('TouchProbe', 'ButtonProbe', 'GeniSpi', 'NvtProtocol', 'NvtTouchCore', 'NvtFirmware')"
+    new_list = "('TouchProbe', 'ButtonProbe', 'GeniSpi', 'S3910')"
+    gop = replace_once(gop, old_list, new_list, 'input touch stems')
+    gop_path.write_text(gop, encoding='utf-8')
+
+    # 5. Defconfig + board.toml for macOS 27.3 only.
+    (out / 'configs').mkdir(exist_ok=True)
+    shutil.copy2(args.defconfig, out / 'configs/salami_macos_defconfig')
+
+    salami_board = tomllib.loads((salami / 'board.toml').read_text(encoding='utf-8'))
+    sheng_board = tomllib.loads((sheng / 'board.toml').read_text(encoding='utf-8'))
+    ov = sheng_board['os_overrides']['macos-27.3-26C5035r']
+
+    lba_bytes = 4096
+    unixnu_blocks = (args.unixnu_gib * (1 << 30)) // lba_bytes
+    reserve_blocks = 16640  # ~65 MiB tail for backup GPT and alignment
+    first_lba = args.disk_blocks - reserve_blocks - unixnu_blocks
+    last_lba = args.disk_blocks - reserve_blocks - 1
+
+    # macOS kernel args: based on sheng's verified macOS 27.3 line, with salami's S3908 touch and
+    # GOP framebuffer presentation (avoids sheng's dual-DSI panel assumptions on the IRIS bridge).
+    args_list = list(ov['payload']['kernel_args'])
+    def drop(keys):
+        nonlocal args_list
+        args_list = [a for a in args_list if a.split('=', 1)[0] not in keys]
+    def setval(kv):
+        k, v = kv.split('=', 1)
+        nonlocal args_list
+        drop({k})
+        args_list.append(f'{k}={v}')
+
+    drop({'touch', 'touch-hid', 'touch-split', 'dpu-scanout', 'dpu-ubwc', 'dpu-vblank',
+          'audio', 'als', 'fingerprint', 'awdl', 'dp', 'vsync', 'vsync-fixed', 'log',
+          'backlight', 'adsp', 'buttons', 'bluetooth', 'wifi'})
+    for kv in [
+        'sheng-touch=4', 'sheng-touch-chip=3908', 'sheng-touch-hid=1',
+        'touch-hid=1', 'buttons=1', 'keyboard=1',
+        'sheng-backlight=2', 'adsp=2',
+        'dp=0', 'audio=0', 'wifi=5', 'ethernet=1', 'usb=1',
+        'vsync=60', 'vsync-fixed=1', 'offline-legacy-unit-scale=3',
+        'apfs-boot-shim=1',
+    ]:
+        setval(kv)
+    # deduplicate preserving last occurrence
+    seen = {}
+    for a in args_list:
+        seen[a.split('=', 1)[0]] = a
+    kernel_args = list(seen.values())
+    line_len = sum(len(x) + 1 for x in kernel_args)
+    print(f'macOS kernel_args length: {line_len} bytes ({len(kernel_args)} tokens)')
+    if line_len > 950:
+        raise SystemExit('kernel_args exceeds safe 1000-byte command line budget')
+
+    runtime = dict(ov['payload']['runtime'])
+    # Do not install sheng's 8-speaker CS35L43 audio HAL or Touch ID tools on OnePlus 11.
+    for k in ('audio_tool', 'audio_target', 'fingerprint', 'firmware_tools'):
+        runtime.pop(k, None)
+    runtime.update({
+        'data_gib': args.data_gib,
+        'skip_setup': True,
+        'gpu_addon': True,
+        'gpu_backend': 'native',
+        'boot_shims': True,
+        'wifi_tool': 'scripts/build-wifi-userspace.py',
+        'bluetooth_tool': 'scripts/build-bluetooth-userspace.py',
+    })
+    runtime.pop('wifi_launchd_cache', None)
+
+    board = {
+        'schema_version': 2,
+        'board': {
+            'name': 'salami',
+            'soc': 'SM8550',
+            'description': 'OnePlus 11 (salami) native macOS 27.3',
+            'kit': 'sheng',
+            'soc_source': 'sm8550',
+            'os_profile': 'macos-27.3-26C5035r',
+        },
+        'arch': {'page_size': 16384},
+        'userdata': {
+            'partition': 'unixnu',
+            'first_lba': first_lba,
+            'last_lba': last_lba,
+            'lba_bytes': lba_bytes,
+        },
+        'kernel': {
+            'defconfig': 'salami_macos_defconfig',
+            'config_fragments': ov['kernel']['config_fragments'],
+            'archives': ov['kernel']['archives'],
+            'embedded_components': ov['kernel']['embedded_components'],
+        },
+        'firmware': salami_board['firmware'],
+        'firmware.defines': salami_board['firmware']['defines'],
+        'payload': {
+            'volume': 'SALAMIESP',
+            'size_mib': 256,
+            'root_policies': '{tree}/build/sheng-source-storage/root-policies.bin',
+            'loader': 'firmware',
+            'title': 'macOS 27.3',
+            'dram_size': '0x80000000',
+            'timeout': 12,
+            'panic_screen': True,
+            'kernel_args': kernel_args,
+            'text_fixups': ov['payload']['text_fixups'],
+            'install': ov['payload']['install'],
+            'adt': {
+                'chip_id': '6050',
+                'owned_memory_size': '0x180000000',
+                'owned_memory_excluded_ranges': 64,
+                'loader_inputs': True,
+                'owned_memory_outside_ranges': 64,
+                'owned_memory_outside_reserved': ['0xd0000000:0x70000'],
+                'packed_data_ramdisk': True,
+                'persistent_data': True,
+                'unique_chip_id': 'required',
+            },
+            'runtime': runtime,
+        },
+        'bootimg': {
+            'template': False,
+            'max_image_bytes': 202375168,
+        },
+        'package': {
+            'unixnu': '../UniXNU',
+            'defconfig': {'macos-27.3-26C5035r': 'salami_macos_defconfig'},
+        },
+        'components': {
+            'include': ov['components']['include'],
+        },
+    }
+    # Clean nested dict collision: emit_toml handles nested dicts, but firmware dict had 'defines' inside it.
+    board['firmware'] = {k: v for k, v in salami_board['firmware'].items() if k != 'defines'}
+    board.pop('firmware.defines')
+    board['firmware']['defines'] = salami_board['firmware']['defines']
+
+    (out / 'board.toml').write_text(emit_toml(board), encoding='utf-8')
+    # Sanity: parse emitted board.toml back with tomllib
+    parsed = tomllib.loads((out / 'board.toml').read_text(encoding='utf-8'))
+    assert parsed['board']['os_profile'] == 'macos-27.3-26C5035r'
+    assert parsed['payload']['runtime']['data_gib'] == args.data_gib
+    print('Prepared macOS device directory at', out)
+    print(f'[userdata] LBA {first_lba}..{last_lba} (4K blocks) capacity = {(last_lba - first_lba + 1) * lba_bytes / 2**30:.2f} GiB')
+
+
+if __name__ == '__main__':
+    main()

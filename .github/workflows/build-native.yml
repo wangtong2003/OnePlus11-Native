@@ -1,0 +1,540 @@
+name: build-native
+
+# Builds two independent native images for OnePlus 11 (PHB110, salami, 16 GiB RAM)
+# in parallel on GitHub-hosted macos-26 runners:
+#   job ios   -> iOS 27.0.1 (salami verified drivers, UniXNU pin 00f47f6) fallback
+#   job macos -> native macOS 27.3 (UniXNU pin 114d5fa7 + NativeMetal + salami hardware glue)
+#
+# Outputs are uploaded to Release tag `native-images` (large root images split into 1800m parts).
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'Which images to build'
+        type: choice
+        options: ['both', 'macos', 'ios']
+        default: 'both'
+      release_tag:
+        description: 'GitHub Release tag to receive artifacts'
+        type: string
+        default: 'native-images'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-native-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_ENV_HINTS: 1
+
+jobs:
+  # =========================================================================
+  # 1. Fallback: iOS 27.0.1 (exact upstream salami pin and patches)
+  # =========================================================================
+  ios:
+    if: inputs.target != 'macos'
+    runs-on: macos-26
+    timeout-minutes: 360
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      PIN_IOS: 00f47f6875749dec49bb782718dff1de28006856
+      PIN_FW: 114d5fa7cfd0a8108a5c40e95dea0fd6c6aa1197
+      PIN_MU: 147965d764700d020b3b76b025573d617592dabf
+      PIN_AKS_FB: 58e5461ed3b751e4c91426b72d8686419abe9550
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: orch
+
+      - uses: actions/checkout@v4
+        with:
+          repository: justinthebergejr/UniXNU-salami
+          ref: 27457c5e56785e0d68a6696026cc7615f6155ca1
+          path: UniXNU-salami
+          submodules: false
+
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: ${{ env.PIN_IOS }}
+          path: UniXNU
+          submodules: false
+
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: ${{ env.PIN_FW }}
+          path: uni-fw
+          submodules: recursive
+
+      - name: Checkout Mu-Silicium and salami submodules + Device-Binaries
+        run: |
+          set -euo pipefail
+          git init Mu-Silicium
+          git -C Mu-Silicium remote add origin https://github.com/Project-Silicium/Mu-Silicium.git
+          git -C Mu-Silicium fetch -q --depth 1 origin "${PIN_MU}"
+          git -C Mu-Silicium checkout -q --detach "${PIN_MU}"
+          git -C Mu-Silicium submodule update --init --depth 1 --jobs 4 -- \
+            Common/Mu Common/Mu_OEM_Sample Mu_Basecore Silicium-ACPI \
+            Silicon/Silicium Silicon/Qualcomm Silicon/Silicium/SiliciumPkg/Library/OpensslLib/openssl \
+            || git -C Mu-Silicium submodule update --init --jobs 4
+          mkdir -p Mu-Silicium/Binaries
+          git -C Mu-Silicium/Binaries init -q
+          git -C Mu-Silicium/Binaries remote add origin https://github.com/Project-Silicium/Device-Binaries.git
+          git -C Mu-Silicium/Binaries sparse-checkout init --cone
+          git -C Mu-Silicium/Binaries sparse-checkout set salami
+          git -C Mu-Silicium/Binaries fetch -q --depth 1 origin f878f9911485d606060a08c098f25e8dd0de1324
+          git -C Mu-Silicium/Binaries checkout -q FETCH_HEAD
+          git -C Mu-Silicium apply ../UniXNU-salami/firmware/mu-silicium-salami.patch
+          echo "Mu-Silicium ready"
+
+      - name: Install tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            brew install dtc llvm lld cmake mtools ninja glslang shaderc spirv-tools bison pkgconf rustup unifdef zstd openssl@3 blacktop/tap/ipsw && break
+            echo "brew retry $attempt"; sleep 30
+          done
+          command -v ipsw >/dev/null || {
+            dir="$RUNNER_TEMP/ipsw"; mkdir -p "$dir"
+            gh release download v3.1.743 -R blacktop/ipsw -p ipsw_3.1.743_macOS_arm64_extras.tar.gz -D "$dir"
+            tar -xzf "$dir/ipsw_3.1.743_macOS_arm64_extras.tar.gz" -C "$dir"
+            echo "$dir" >> "$GITHUB_PATH"
+          }
+          {
+            echo "$HOME/.cargo/bin"
+            echo "/opt/homebrew/opt/bison/bin"
+          } >> "$GITHUB_PATH"
+          rustup toolchain install 1.98.0 --profile minimal --component rust-src || true
+          rustup toolchain install 1.90.0 --profile minimal --component rust-src || true
+          for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea mformat mcopy mtype ipsw; do
+            command -v "$t" >/dev/null || { echo "missing $t"; exit 1; }
+          done
+          xcodebuild -version
+          df -h .
+
+      - name: UniXNU iOS submodules, drivers and patches
+        run: |
+          set -euo pipefail
+          cd UniXNU
+          for p in $(git config -f .gitmodules --get-regexp '^submodule\..*\.path$' | awk '{print $2}'); do
+            [ "$p" = drivers/AppleKeyStoreState ] && continue
+            git submodule update --init --recursive -- "$p"
+          done
+          if ! git submodule update --init --recursive -- drivers/AppleKeyStoreState; then
+            git -C drivers/AppleKeyStoreState fetch -q origin "${PIN_AKS_FB}"
+            git -C drivers/AppleKeyStoreState checkout -q --detach "${PIN_AKS_FB}"
+            git update-index --cacheinfo "160000,${PIN_AKS_FB},drivers/AppleKeyStoreState"
+          fi
+          git config --global core.sparseCheckoutCone false
+          bash ../UniXNU-salami/scripts/fetch-aston-drivers.sh ../UniXNU-salami
+          python3 ../UniXNU-salami/scripts/fix-upstream-mesa-patch.py .
+          for p in ../UniXNU-salami/unixnu-patches/*.patch; do echo "apply $p"; git apply "$p"; done
+          for d in ../UniXNU-salami/unixnu-patches/*/; do
+            c=$(basename "$d"); path=drivers/$c
+            [ -d "$path" ] || path=kits/$c
+            for p in "$d"*.patch; do echo "apply $c/$(basename "$p")"; git -C "$path" apply "$(pwd)/$p"; done
+          done
+          cp ../UniXNU-salami/scripts/fileset-24A446-d94ap-symbols.json kits/XnuPrelink/fixtures/
+
+      - name: Firmware DTB, ZAP, speaker config and Wi-Fi firmware
+        env:
+          ZAP_B64: ${{ secrets.ZAP_B64 }}
+          TFA_CNT_B64: ${{ secrets.TFA_CNT_B64 }}
+        run: |
+          set -euo pipefail
+          cd UniXNU-salami
+          tools/make-firmware-dtb.sh ../Mu-Silicium
+          mkdir -p .cache/firmware/aston-gpu/qcom/sm8550/aston
+          echo "$ZAP_B64" | base64 --decode > .cache/firmware/aston-gpu/qcom/sm8550/aston/a740_zap.mbn
+          python3 - <<'PY'
+          import json, hashlib, pathlib
+          z = pathlib.Path('.cache/firmware/aston-gpu/qcom/sm8550/aston/a740_zap.mbn').read_bytes()
+          print('ZAP sha256:', hashlib.sha256(z).hexdigest(), 'size:', len(z))
+          p = pathlib.Path('scripts/data/aston-gpu-inputs.json')
+          d = json.loads(p.read_text())
+          d['firmware']['files']['qcom/sm8550/aston/a740_zap.mbn'] = {
+              'bytes': len(z), 'sha256': hashlib.sha256(z).hexdigest(), 'source': 'PHB110 device backup'
+          }
+          p.write_text(json.dumps(d, indent=2))
+          PY
+          if [ -n "${TFA_CNT_B64:-}" ]; then
+            mkdir -p "$HOME/salami-backup/audio"
+            echo "$TFA_CNT_B64" | base64 --decode > "$HOME/salami-backup/audio/tfa98xx.cnt"
+            python3 scripts/prepare-salami-tfa.py "$HOME/salami-backup/audio/tfa98xx.cnt"
+          fi
+          mkdir -p .cache/firmware/wcn7850
+          for n in amss.bin m3.bin board-2.bin; do
+            curl -fL --retry 3 -o ".cache/firmware/wcn7850/$n" "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/ath12k/WCN7850/hw2.0/$n?h=20261019"
+            cp ".cache/firmware/wcn7850/$n" "firmware/wcn7850/$n"
+          done
+
+      - name: Build iOS UEFI firmware
+        run: |
+          set -euo pipefail
+          cd uni-fw
+          python3 unixnu defconfig salami_ipados27_defconfig -D ../UniXNU-salami --os 27
+          python3 unixnu fetch -D ../UniXNU-salami --os 27
+          export UNIXNU_ROOT="$(pwd)"
+          python3 unixnu build firmware -D ../UniXNU-salami --os 27 --uefi ../Mu-Silicium
+
+      - name: Build iOS kernel and payload (00f47f6)
+        working-directory: UniXNU
+        env:
+          UNIXNU_UNIQUE_CHIP_ID: "3c9a72e5"
+          ASTON_WIFI: "1"
+          UNIXNU_APPSYNC_LEARN: "1"
+          UNIXNU_SEED_FIRST_BOOT_MIGRATION: "1"
+        run: |
+          set -euo pipefail
+          export PATH="/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/lld/bin:$PATH"
+          python3 ../UniXNU-salami/scripts/prepare-salami-tfa.py || true
+          # Use 20 GiB Data on the 48 GiB unixnu partition (aligned with macOS Data placement).
+          python3 - <<'PY'
+          import pathlib, re
+          p = pathlib.Path('../UniXNU-salami/board.toml')
+          t = p.read_text()
+          t = re.sub(r'^data_gib\s*=\s*\d+', 'data_gib = 20', t, count=1, flags=re.M)
+          p.write_text(t)
+          PY
+          python3 unixnu defconfig salami_ios27_defconfig -D ../UniXNU-salami
+          python3 unixnu fetch -D ../UniXNU-salami
+          python3 unixnu ipsw fetch -D ../UniXNU-salami
+          python3 unixnu build kernel payload -D ../UniXNU-salami --init-data
+
+      - name: Pack iOS root image and UEFI boot image
+        run: |
+          set -euo pipefail
+          mkdir -p pkg-ios
+          WORK="UniXNU/out/salami/ios-27.0.1-24A446/salami_ios27"
+          PAYLOAD="$(pwd)/$WORK/payload/payload.img"
+          python3 "$GITHUB_WORKSPACE/orch/scripts/append_variants.py" "$PAYLOAD" --timeout 10 --default xnu \
+            --variant 'v-safe|iOS (safe features off)|salami-safe=1' \
+            --variant 'v-8g|iOS (8GB memory)|darwinboot-mem=8'
+          (cd UniXNU && python3 "$GITHUB_WORKSPACE/orch/scripts/get_window_dmgs.py" -D ../UniXNU-salami OS SystemOS > ../ios-windows.txt)
+          cat ios-windows.txt
+          OS_DMG=$(grep '^RESOLVED OS=' ios-windows.txt | cut -d= -f2-)
+          SYS_DMG=$(grep '^RESOLVED SystemOS=' ios-windows.txt | cut -d= -f2-)
+          python3 UniXNU-salami/scripts/make-vroot-tables.py --unixnu "$GITHUB_WORKSPACE/UniXNU" \
+            --policies UniXNU-salami/scripts/policies/ios-27.0.1-24A446 \
+            --out "$GITHUB_WORKSPACE/pkg-ios/vroot" "OS=$OS_DMG" "SystemOS=$SYS_DMG"
+          (cd UniXNU && python3 unixnu build userdata -D ../UniXNU-salami \
+            --object "OS.vroot=$GITHUB_WORKSPACE/pkg-ios/vroot/OS.vroot" \
+            --object "SystemOS.vroot=$GITHUB_WORKSPACE/pkg-ios/vroot/SystemOS.vroot" \
+            --object "Payload=$PAYLOAD")
+          cp "$WORK/userdata/userdata-root.img" pkg-ios/ios-root.img
+          cp "$WORK/userdata/userdata-root.json" pkg-ios/ios-root.json
+          (cd uni-fw && export UNIXNU_ROOT="$(pwd)" && python3 unixnu bootimg -D ../UniXNU-salami --os 27 \
+            --uefi ../Mu-Silicium --dtb ../UniXNU-salami/out/salami/firmware.dtb --ramdisk none \
+            -o "$GITHUB_WORKSPACE/pkg-ios/ios-boot.img")
+          (cd pkg-ios && shasum -a 256 ios-boot.img ios-root.img > SHA256SUMS.txt)
+          ls -lh pkg-ios
+
+      - name: Publish iOS images to Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "OnePlus 11 Native Images" --notes "Automated native builds" || true
+          cp pkg-ios/ios-boot.img pkg-ios/ios-boot.img.tmp && mv pkg-ios/ios-boot.img.tmp pkg-ios/ios-boot.img
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+            pkg-ios/ios-boot.img pkg-ios/ios-root.json pkg-ios/SHA256SUMS.txt
+          (cd pkg-ios && split -b 1800m ios-root.img ios-root.img.part- && shasum -a 256 ios-root.img.part-* > ios-root.parts.sha256)
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber pkg-ios/ios-root.img.part-* pkg-ios/ios-root.parts.sha256
+
+      - name: Upload iOS build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-logs
+          retention-days: 3
+          path: |
+            UniXNU/out/salami/ios-27.0.1-24A446/salami_ios27/logs/*.log
+            uni-fw/out/salami/ipados-27.0.1-24A446/salami_ipados27/logs/*.log
+
+  # =========================================================================
+  # 2. Target: native macOS 27.3 (UniXNU 114d5fa7 + NativeMetal + salami glue)
+  # =========================================================================
+  macos:
+    if: inputs.target != 'ios'
+    runs-on: macos-26
+    timeout-minutes: 360
+    env:
+      PIN_UNI: 114d5fa7cfd0a8108a5c40e95dea0fd6c6aa1197
+      PIN_NM: 2ff51c48d99817a3ae586108388e8a3af4cd219b
+      PIN_MU: 147965d764700d020b3b76b025573d617592dabf
+      UNIXNU_UNIQUE_CHIP_ID: "3c9a72e5"
+      UNIXNU_ALLOW_MISSING_FIRMWARE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: orch
+
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: ${{ env.PIN_UNI }}
+          path: UniXNU
+          submodules: recursive
+
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/NativeMetal
+          ref: ${{ env.PIN_NM }}
+          path: NativeMetal
+
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU-sheng
+          path: UniXNU-sheng
+          submodules: false
+
+      - uses: actions/checkout@v4
+        with:
+          repository: justinthebergejr/UniXNU-salami
+          ref: 27457c5e56785e0d68a6696026cc7615f6155ca1
+          path: UniXNU-salami
+          submodules: false
+
+      - name: Checkout Mu-Silicium and salami submodules + Device-Binaries
+        run: |
+          set -euo pipefail
+          git init Mu-Silicium
+          git -C Mu-Silicium remote add origin https://github.com/Project-Silicium/Mu-Silicium.git
+          git -C Mu-Silicium fetch -q --depth 1 origin "${PIN_MU}"
+          git -C Mu-Silicium checkout -q --detach "${PIN_MU}"
+          git -C Mu-Silicium submodule update --init --depth 1 --jobs 4 -- \
+            Common/Mu Common/Mu_OEM_Sample Mu_Basecore Silicium-ACPI \
+            Silicon/Silicium Silicon/Qualcomm Silicon/Silicium/SiliciumPkg/Library/OpensslLib/openssl \
+            || git -C Mu-Silicium submodule update --init --jobs 4
+          mkdir -p Mu-Silicium/Binaries
+          git -C Mu-Silicium/Binaries init -q
+          git -C Mu-Silicium/Binaries remote add origin https://github.com/Project-Silicium/Device-Binaries.git
+          git -C Mu-Silicium/Binaries sparse-checkout init --cone
+          git -C Mu-Silicium/Binaries sparse-checkout set salami
+          git -C Mu-Silicium/Binaries fetch -q --depth 1 origin f878f9911485d606060a08c098f25e8dd0de1324
+          git -C Mu-Silicium/Binaries checkout -q FETCH_HEAD
+          git -C Mu-Silicium apply ../UniXNU-salami/firmware/mu-silicium-salami.patch
+
+      - name: Select Xcode 26.6 and install tools
+        run: |
+          set -euo pipefail
+          if [ -d /Applications/Xcode_26.6.app/Contents/Developer ]; then
+            echo "DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer" >> "$GITHUB_ENV"
+          else
+            LATEST=$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            echo "DEVELOPER_DIR=${LATEST:-/Applications/Xcode.app}/Contents/Developer" >> "$GITHUB_ENV"
+          fi
+          export DEVELOPER_DIR=$(grep DEVELOPER_DIR "$GITHUB_ENV" | cut -d= -f2-)
+          xcodebuild -version
+          for attempt in 1 2 3; do
+            brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup unifdef zstd openssl@3 glslang blacktop/tap/ipsw && break
+            echo "brew retry $attempt"; sleep 30
+          done
+          LLVM_PREFIX=$(brew --prefix llvm)
+          LLD_PREFIX=$(brew --prefix lld)
+          BISON_PREFIX=$(brew --prefix bison)
+          {
+            echo "$HOME/.cargo/bin"
+            echo "$BISON_PREFIX/bin"
+          } >> "$GITHUB_PATH"
+          TOOLCHAIN_DIR="$(pwd)/uefi-toolchain"
+          mkdir -p "$TOOLCHAIN_DIR"
+          for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+            ln -sf "$LLVM_PREFIX/bin/$name" "$TOOLCHAIN_DIR/$name"
+          done
+          ln -sf "$LLD_PREFIX/bin/lld-link" "$TOOLCHAIN_DIR/lld-link"
+          {
+            echo "CLANG_BIN=$TOOLCHAIN_DIR/"
+            echo "NATIVE_METAL_DIR=$GITHUB_WORKSPACE/NativeMetal"
+            echo "UNIXNU_NATIVEMETAL_DIR=$GITHUB_WORKSPACE/NativeMetal"
+          } >> "$GITHUB_ENV"
+          RUST_CHANNEL="stable"
+          if [ -f NativeMetal/rust-toolchain.toml ]; then
+            RUST_CHANNEL=$(python3 -c "import tomllib;print(tomllib.load(open('NativeMetal/rust-toolchain.toml','rb'))['toolchain']['channel'])")
+          fi
+          rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src || true
+          rustup toolchain install 1.98.0 --profile minimal --component rust-src || true
+          for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool mformat mcopy mtype ipsw unifdef zstd; do
+            command -v "$t" >/dev/null || { echo "missing tool: $t"; exit 1; }
+          done
+
+      - name: Prepare drivers and assemble macOS device tree
+        run: |
+          set -euo pipefail
+          git config --global core.sparseCheckoutCone false
+          python3 orch/scripts/prepare_macos_device.py \
+            --salami UniXNU-salami --sheng UniXNU-sheng --uni UniXNU \
+            --out UniXNU-device --defconfig orch/configs/salami_macos_defconfig \
+            --data-gib 20 --unixnu-gib 48
+          # fetch-aston-drivers.sh clones extra drivers into device-mac/drivers and applies salami's patches (e.g. QcomDwc3)
+          bash UniXNU-device/scripts/fetch-aston-drivers.sh "$GITHUB_WORKSPACE/UniXNU-device"
+          python3 UniXNU-device/scripts/prepare-salami-tfa.py || true
+
+      - name: Firmware DTB, ZAP and Wi-Fi/Bluetooth firmware inputs
+        env:
+          ZAP_B64: ${{ secrets.ZAP_B64 }}
+          TFA_CNT_B64: ${{ secrets.TFA_CNT_B64 }}
+        run: |
+          set -euo pipefail
+          cd UniXNU-device
+          tools/make-firmware-dtb.sh ../Mu-Silicium
+          mkdir -p .cache/firmware/aston-gpu/qcom/sm8550/aston
+          echo "$ZAP_B64" | base64 --decode > .cache/firmware/aston-gpu/qcom/sm8550/aston/a740_zap.mbn
+          python3 - <<'PY'
+          import json, hashlib, pathlib
+          z = pathlib.Path('.cache/firmware/aston-gpu/qcom/sm8550/aston/a740_zap.mbn').read_bytes()
+          print('ZAP sha256:', hashlib.sha256(z).hexdigest(), 'size:', len(z))
+          p = pathlib.Path('scripts/data/aston-gpu-inputs.json')
+          d = json.loads(p.read_text())
+          d['firmware']['files']['qcom/sm8550/aston/a740_zap.mbn'] = {
+              'bytes': len(z), 'sha256': hashlib.sha256(z).hexdigest(), 'source': 'PHB110 device backup'
+          }
+          p.write_text(json.dumps(d, indent=2))
+          PY
+          if [ -n "${TFA_CNT_B64:-}" ]; then
+            mkdir -p tfa
+            echo "$TFA_CNT_B64" | base64 --decode > tfa/tfa98xx.cnt
+            python3 scripts/prepare-salami-tfa.py tfa/tfa98xx.cnt || true
+          fi
+          mkdir -p .cache/firmware/wcn7850
+          for n in amss.bin m3.bin board-2.bin; do
+            curl -fL --retry 3 -o ".cache/firmware/wcn7850/$n" "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/ath12k/WCN7850/hw2.0/$n?h=20261019"
+          done
+          # Stage pinned bluetooth firmware blobs into .cache/firmware/qca
+          python3 scripts/stage-bluetooth-firmware.py 2>&1 | tail -n 20 || true
+          # Fetch video/devauth optional firmware from sheng's public mirror so stage scripts succeed
+          python3 - <<'PY'
+          import urllib.request, pathlib
+          base = 'https://raw.githubusercontent.com/ianchb/sheng-firmware/2c1e2729a085c7f0470c855d236e49455c4601f0/'
+          for rel in ('qcom/sm8550/sheng/vpu30_4v.mbn', 'qcom/sm8550/sheng/devauth.mbn'):
+              dst = pathlib.Path('.cache/firmware') / rel
+              dst.parent.mkdir(parents=True, exist_ok=True)
+              try:
+                  dst.write_bytes(urllib.request.urlopen(base + rel, timeout=60).read())
+                  print('fetched', rel, dst.stat().st_size)
+              except Exception as e:
+                  print('skip optional', rel, e)
+          PY
+
+      - name: Build UEFI firmware (salamiPkg)
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          export UNIXNU_ROOT="$(pwd)"
+          export UNIXNU_ALLOW_MISSING_FIRMWARE=1
+          python3 unixnu defconfig salami_macos_defconfig -D ../UniXNU-device --os macos-27
+          python3 unixnu fetch -D ../UniXNU-device --os macos-27
+          python3 unixnu build firmware -D ../UniXNU-device --os macos-27 --uefi ../Mu-Silicium || {
+            echo "Retrying BaseTools C build serially for VfrLexer.cpp..."
+            for d in $(find . ../Mu-Silicium -type d -path '*BaseTools/Source/C' 2>/dev/null); do
+              make -C "$d" -j1 || true
+            done
+            python3 unixnu build firmware -D ../UniXNU-device --os macos-27 --uefi ../Mu-Silicium
+          }
+
+      - name: Build macOS kernel and payload (NativeMetal, 16K hybrid)
+        working-directory: UniXNU
+        env:
+          UNIXNU_UNIQUE_CHIP_ID: "3c9a72e5"
+          UNIXNU_ALLOW_MISSING_FIRMWARE: "1"
+          UNIXNU_LAB_PASSWORD: ${{ secrets.MACOS_PASSWORD }}
+          ATH12K_WIFI_DIR: ${{ github.workspace }}/UniXNU-device/drivers/Ath12kWifi
+          QCA_BLUETOOTH_DIR: ${{ github.workspace }}/UniXNU-device/drivers/QcaBluetooth
+        run: |
+          set -euo pipefail
+          export UNIXNU_ROOT="$(pwd)"
+          if [ -z "${UNIXNU_LAB_PASSWORD:-}" ]; then export UNIXNU_LAB_PASSWORD="password"; fi
+          python3 unixnu defconfig salami_macos_defconfig -D ../UniXNU-device --os macos-27
+          python3 unixnu fetch -D ../UniXNU-device --os macos-27
+          python3 unixnu ipsw fetch -D ../UniXNU-device --os macos-27
+          python3 unixnu ipsw info -D ../UniXNU-device --os macos-27
+          # --init-data creates the macOS APFS Data seed (skip-setup + auto-login user unixnu) and binds its UUID.
+          python3 - <<'PY'
+          import subprocess, sys, os
+          from pathlib import Path
+          sys.path.insert(0, str(Path('scripts').resolve()))
+          from unixnu import cli
+          from unixnu.config import Context
+          from unixnu.ipsw import Ipsw
+          args = cli.parser().parse_args(['ipsw', 'info', '-D', '../UniXNU-device', '--os', 'macos-27'])
+          ctx = Context(args)
+          ctx.need_config()
+          os_dmg = Ipsw(ctx).disk_image('OS')
+          work = Path(ctx.work) / 'runtime'
+          work.mkdir(parents=True, exist_ok=True)
+          seed = work / 'data.dbr'
+          if not seed.is_file():
+              import json
+              pw = os.environ.get('UNIXNU_LAB_PASSWORD') or 'password'
+              cmd = ['sudo', sys.executable, 'scripts/make-macos-data-seed.py', str(os_dmg), str(seed),
+                     '--gib', '20', '--skip-setup', '--user-stdin', '--auto-login']
+              print('Creating macOS Data seed...', flush=True)
+              subprocess.run(cmd, input=json.dumps({'name': 'unixnu', 'password': pw}) + '\n', text=True, check=True)
+          else:
+              print('Using existing seed', seed)
+          PY
+          python3 unixnu build kernel payload -D ../UniXNU-device --os macos-27
+
+      - name: Pack macOS root image and UEFI boot image
+        run: |
+          set -euo pipefail
+          mkdir -p pkg-macos
+          WORK="UniXNU/out/salami/macos-27.3-26C5035r/salami_macos"
+          PAYLOAD="$(pwd)/$WORK/payload/payload.img"
+          python3 orch/scripts/append_variants.py "$PAYLOAD" --timeout 12 --default xnu \
+            --variant 'v-dpu|macOS 27.3 (DPU direct scanout)|dpu-scanout=2 dpu-ubwc=2 dpu-vblank=1 offline-legacy-unit-scale=2' \
+            --variant 'v-ntouch|macOS 27.3 (touch off)|!sheng-touch !sheng-touch-chip !sheng-touch-hid touch=0' \
+            --variant 'v-vc|macOS 27.3 (console log on screen)|vc-text=1 log=1' \
+            --variant 'v-nowifi|macOS 27.3 (Wi-Fi off, USB net)|!wifi ethernet=1'
+          (cd UniXNU && python3 "$GITHUB_WORKSPACE/orch/scripts/get_window_dmgs.py" -D ../UniXNU-device --os macos-27 OS SystemOS App > ../mac-windows.txt)
+          cat mac-windows.txt
+          OS_DMG=$(grep '^RESOLVED OS=' mac-windows.txt | cut -d= -f2-)
+          SYS_DMG=$(grep '^RESOLVED SystemOS=' mac-windows.txt | cut -d= -f2-)
+          APP_DMG=$(grep '^RESOLVED App=' mac-windows.txt | cut -d= -f2-)
+          python3 UniXNU-device/scripts/make-vroot-tables.py --unixnu "$GITHUB_WORKSPACE/UniXNU" \
+            --policies UniXNU-device/scripts/policies/macos-27.3-26C5035r \
+            --out "$GITHUB_WORKSPACE/pkg-macos/vroot" \
+            "OS=$OS_DMG" "SystemOS=$SYS_DMG" "App=$APP_DMG"
+          (cd UniXNU && python3 unixnu build userdata -D ../UniXNU-device --os macos-27 \
+            --object "OS.vroot=$GITHUB_WORKSPACE/pkg-macos/vroot/OS.vroot" \
+            --object "SystemOS.vroot=$GITHUB_WORKSPACE/pkg-macos/vroot/SystemOS.vroot" \
+            --object "App.vroot=$GITHUB_WORKSPACE/pkg-macos/vroot/App.vroot" \
+            --object "Payload=$PAYLOAD")
+          cp "$WORK/userdata/userdata-root.img" pkg-macos/macos-root.img
+          cp "$WORK/userdata/userdata-root.json" pkg-macos/macos-root.json
+          (cd UniXNU && export UNIXNU_ROOT="$(pwd)" && python3 unixnu bootimg -D ../UniXNU-device --os macos-27 \
+            --uefi ../Mu-Silicium --dtb ../UniXNU-device/out/salami/firmware.dtb --ramdisk none \
+            -o "$GITHUB_WORKSPACE/pkg-macos/macos-boot.img")
+          (cd pkg-macos && shasum -a 256 macos-boot.img macos-root.img > SHA256SUMS.txt)
+          ls -lh pkg-macos
+
+      - name: Publish macOS images to Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "OnePlus 11 Native Images" --notes "Automated native builds" || true
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+            pkg-macos/macos-boot.img pkg-macos/macos-root.json pkg-macos/SHA256SUMS.txt
+          (cd pkg-macos && split -b 1800m macos-root.img macos-root.img.part- && shasum -a 256 macos-root.img.part-* > macos-root.parts.sha256)
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber pkg-macos/macos-root.img.part-* pkg-macos/macos-root.parts.sha256
+
+      - name: Upload macOS build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-logs
+          retention-days: 3
+          path: |
+            UniXNU/out/salami/macos-27.3-26C5035r/salami_macos/logs/*.log
+            UniXNU/out/salami/macos-27.3-26C5035r/salami_macos/tree/build/xnu/fileset-reference/*/*-build.log
