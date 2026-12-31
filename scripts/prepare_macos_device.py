@@ -247,6 +247,42 @@ def main():
     sds = sds[:old_fw.start()] + fw_stub + sds[old_fw.end():]
     (dst_scr / 'build-sheng-source-drivers.py').write_text(sds, encoding='utf-8')
 
+    # 3b. ShengPlatformPower (sheng_pmgr_run) is required by native UFS root + owner Data: it
+    #     publishes the original ApplePMGR nub that AMFI waits for when pmgr=2 is passed. Its
+    #     builder audits bindings against a prelinked candidate; on a fresh tree the first kernel
+    #     pass (SHENG_PMGR=0) produces out/.../kernel/kernel.macho only after the archive phase.
+    #     Let the archive phase skip cleanly when no reference exists yet, and accept that
+    #     first-pass kernel.macho as the reference for the second (SHENG_PMGR=1) pass.
+    sp_path = dst_scr / 'build-sheng-platform-power.py'
+    sp = sp_path.read_text(encoding='utf-8')
+    old_ref = """reference = ROOT / 'build/xnu-prelink/native-owner-ufs-rootauth3-candidate.macho'
+if not reference.exists():
+    # Build products are pruned: a later candidate built from the same original kernelcache has the identical original
+    # ApplePMGR class and inherited native IOPMGR slots; every slot/pointer check below still runs against it.
+    later = sorted((ROOT / 'build/xnu-prelink').glob('native-owner-ufs-cpu-desktop-*-candidate.macho'), key=lambda f: f.stat().st_mtime)
+    require(later, 'No reference candidate available')
+    reference = later[-1]
+"""
+    new_ref = """reference = ROOT / 'build/xnu-prelink/native-owner-ufs-rootauth3-candidate.macho'
+if not reference.exists():
+    # Build products are pruned: a later candidate built from the same original kernelcache has the identical original
+    # ApplePMGR class and inherited native IOPMGR slots; every slot/pointer check below still runs against it.
+    later = sorted((ROOT / 'build/xnu-prelink').glob('native-owner-ufs-cpu-desktop-*-candidate.macho'), key=lambda f: f.stat().st_mtime)
+    fresh = ROOT.parent / 'kernel/kernel.macho'
+    if later:
+        reference = later[-1]
+    elif fresh.is_file():
+        # Second pass on a fresh tree: the first pass (without XNU_SHENG_PMGR) already produced the
+        # prelinked native kernel from the same original macOS 27.3 kernelcache.
+        reference = fresh
+    else:
+        print('SKIP: sheng-platform-power waits for the first-pass kernel/kernel.macho')
+        raise SystemExit(0)
+"""
+    if old_ref not in sp:
+        raise SystemExit('Could not locate reference-candidate block in build-sheng-platform-power.py')
+    sp_path.write_text(sp.replace(old_ref, new_ref, 1), encoding='utf-8')
+
     # 4. Patch sheng's build-gop-legacy-display-27.py to link salami's touch objects instead of Novatek ones.
     gop_path = dst_scr / 'build-gop-legacy-display-27.py'
     gop = gop_path.read_text(encoding='utf-8')
@@ -408,6 +444,10 @@ def main():
     board.pop('firmware.defines')
     board['firmware']['defines'] = salami_board['firmware']['defines']
 
+    kernel_archives = list(ov['kernel']['archives'])
+    if 'build-sheng-platform-power.py' not in kernel_archives:
+        kernel_archives.append('build-sheng-platform-power.py')
+    board['kernel']['archives'] = kernel_archives
     (out / 'board.toml').write_text(emit_toml(board), encoding='utf-8')
     # Sanity: parse emitted board.toml back with tomllib
     parsed = tomllib.loads((out / 'board.toml').read_text(encoding='utf-8'))

@@ -562,7 +562,16 @@ jobs:
           else:
               print('Using existing seed', seed)
           PY
-          python3 unixnu build kernel payload -D ../UniXNU-device --os macos-27
+          # Pass 1 (XNU_SHENG_PMGR=0): builds the native kernel and leaves kernel/kernel.macho as
+          # the prelinked reference candidate for the PMGR integration builder.
+          python3 unixnu build kernel -D ../UniXNU-device --os macos-27
+          # Pass 2: enable the original ApplePMGR nub stand-in required by AMFI when pmgr=2 is set,
+          # rebuild incrementally with libShengPlatformPower.a linked, then build the payload.
+          CONFIG="$(pwd)/out/salami/macos-27.3-26C5035r/salami_macos/.config"
+          grep -q '^CONFIG_XNU_SHENG_PMGR=' "$CONFIG" || echo 'CONFIG_XNU_SHENG_PMGR=y' >> "$CONFIG"
+          test -f "$(pwd)/out/salami/macos-27.3-26C5035r/salami_macos/kernel/kernel.macho"
+          python3 unixnu build kernel -D ../UniXNU-device --os macos-27
+          python3 unixnu build payload -D ../UniXNU-device --os macos-27
 
       - name: Pack macOS root image and UEFI boot image
         run: |
