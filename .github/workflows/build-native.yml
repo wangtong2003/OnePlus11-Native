@@ -398,8 +398,9 @@ jobs:
             curl -fL --retry 3 --connect-timeout 20 -o "$RUNNER_TEMP/llvm19.tar.xz" \
               https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/LLVM-19.1.7-macOS-X64.tar.xz
             mkdir -p "$RUNNER_TEMP/llvm19"
-            tar -xf "$RUNNER_TEMP/llvm19.tar.xz" -C "$RUNNER_TEMP/llvm19"
-            LLD_LINK=$(find "$RUNNER_TEMP/llvm19" -type f -name lld-link | head -n 1)
+            tar -xf "$RUNNER_TEMP/llvm19.tar.xz" -C "$RUNNER_TEMP/llvm19" --no-same-owner
+            LLD_LINK=$(find "$RUNNER_TEMP/llvm19" -name lld-link | head -n 1)
+            test -n "$LLD_LINK"
             LLVM19_BIN="$(dirname "$LLD_LINK")"
             LLVM19_LIB="$(cd "$LLVM19_BIN/../lib" && pwd)"
             echo "LLVM19_BIN=$LLVM19_BIN"
