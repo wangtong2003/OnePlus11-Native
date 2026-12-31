@@ -149,8 +149,14 @@ def main():
             for m in _re.finditer(r'\b(native_touch_\w+|sheng_touch_\w+)\b', txt):
                 refs.add(m.group(1))
     missing = sorted(s for s in refs if s not in tp_text)
-    # HidInputProbe.cpp supplies these two as real strong BSS definitions on macOS.
-    provided_elsewhere = {'native_touch_report_count', 'native_touch_report_ring'}
+    # These are already real strong definitions in objects that link in the same archive:
+    # HidInputProbe.cpp (report_count/report_ring), sheng's NativeHidInput.cpp
+    # (edge_stats/edge_install/hid_multi) and the generated NvtFirmware.c (firmware/firmware_size).
+    provided_elsewhere = {
+        'native_touch_report_count', 'native_touch_report_ring',
+        'native_touch_edge_stats', 'native_touch_edge_install', 'native_touch_hid_multi',
+        'native_touch_firmware', 'native_touch_firmware_size',
+    }
     stub_lines = ['/* Strong fallback definitions for Novatek/Sheng-only touch symbols not exported by S3908 TouchProbe.',
                   '   XnuPrelink rejects chained-fixup imports from unresolved weak definitions on static arm64e links. */']
     for sym in missing:
